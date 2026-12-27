@@ -14,11 +14,14 @@
 #include <algorithm>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
 
 namespace splash::model {
+
+class TokenRows;
 
 class TargetImages {
 public:
@@ -29,6 +32,14 @@ public:
     uint32_t format = 0;
     WeightFileRecord record;
   };
+
+  // As StreamedTable, of the token table.
+  struct StreamedTokens final {
+    std::shared_ptr<TokenRows> rows;
+    WeightFileRecord record;
+  };
+  // None where the token table loads.
+  [[nodiscard]] virtual std::optional<StreamedTokens> streamTokens() const { return std::nullopt; }
 
   TargetImages(const TargetImages &) = delete;
   TargetImages &operator=(const TargetImages &) = delete;
@@ -44,7 +55,11 @@ public:
     return open(index);
   }
   [[nodiscard]] WeightFile head() { return open(layers_); }
-  [[nodiscard]] WeightFile embedding() { return open(layers_ + 1); }
+  // Refused when its rows stay in the file.
+  [[nodiscard]] WeightFile embedding() {
+    if (embeddingPlan().tokenRows) throw WeightStoreError("the target's token table stays in its file");
+    return open(layers_ + 1);
+  }
   [[nodiscard]] WeightFile table() { return open(layers_ + 2); }
   // A block per MoE layer.
   [[nodiscard]] bool streamsExperts() const noexcept { return experts_.memoryBytes != 0; }
@@ -58,15 +73,18 @@ protected:
   // begins with `layerImages` layer images.
   TargetImages(metal::MetalBackend &backend, WeightImages &images, std::shared_ptr<std::vector<gguf::Image>> planned,
                std::function<void()> checkUnchanged, uint32_t layerImages,
-               SparseRowStoreOptions table, ExpertStoreOptions experts, gguf::Float16Weights weights)
+               SparseRowStoreOptions table, ExpertStoreOptions experts, gguf::Float16Weights weights,
+               bool streamTokens = false)
       : backend_(backend), weightImages_(images), images_(std::move(planned)),
         checkUnchanged_(std::move(checkUnchanged)), layers_(layerImages), table_(std::move(table)),
-        experts_(experts), weights_(weights) {}
+        experts_(experts), weights_(weights), streamTokens_(streamTokens) {}
   ~TargetImages() = default;
 
   [[nodiscard]] gguf::PlanOptions planOptions() const noexcept {
-    return {.streamExperts = experts_.memoryBytes != 0, .streamTable = table_.cacheBytes != 0, .weights = weights_};
+    return {.streamExperts = experts_.memoryBytes != 0, .streamTable = table_.cacheBytes != 0,
+            .streamTokens = streamTokens_, .weights = weights_};
   }
+  [[nodiscard]] const gguf::Image &embeddingPlan() const { return images_->at(layers_ + 1); }
   // The table whose rows stream; null for none.
   [[nodiscard]] const gguf::Image *tablePlan() const noexcept {
     const auto found =
@@ -98,6 +116,7 @@ private:
   SparseRowStoreOptions table_;
   ExpertStoreOptions experts_;
   gguf::Float16Weights weights_;
+  bool streamTokens_ = false;
 };
 
 } // namespace splash::model

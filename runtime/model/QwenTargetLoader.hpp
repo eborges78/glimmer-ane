@@ -94,6 +94,11 @@ void readQwenTargetHead(Weights &result, const Layout &layout, Files &&files, co
     result.files.push_back(std::move(table->record));
     return;
   }
+  if (auto tokens = files.streamTokens()) {
+    result.tokenRows = std::move(tokens->rows);
+    result.files.push_back(std::move(tokens->record));
+    return;
+  }
   WeightFile file = files.embedding();
   result.tokenEmbedding = format.embedding(file, layout.vocabularySize, layout.hiddenSize);
   result.files.push_back(file.finish());

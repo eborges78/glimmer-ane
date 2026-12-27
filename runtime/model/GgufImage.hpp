@@ -181,6 +181,8 @@ struct Image {
   uint64_t residentBytes = 0;
   // A table's rows, when they stream: then the image does not load.
   std::optional<StreamedRows> streamedRows;
+  // The token table's rows, when they stay in the file: the image does not load either.
+  std::optional<StreamedRows> tokenRows;
 };
 
 // How BF16 and F16 projections load (--weights): as the Q8_0 of their values (auto), or as stored (original).
@@ -190,6 +192,8 @@ enum class Float16Weights : uint8_t { Q8_0, Published };
 struct PlanOptions {
   bool streamExperts = false;
   bool streamTable = false;
+  // Leaves a BF16 token table in its GGUF (--token-table ssd); any other loads.
+  bool streamTokens = false;
   Float16Weights weights = Float16Weights::Published;
   std::function<bool(const WeightSource &file, uint64_t offset, uint64_t values, uint32_t type)> exactlyMxfp8{};
   std::function<bool(const WeightSource &file, uint64_t offset, uint64_t values)> exactlyBfloat16{};

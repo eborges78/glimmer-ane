@@ -316,6 +316,7 @@ ENGINE_CPP_SOURCES := \
 	runtime/model/WeightSource.cpp \
 	runtime/model/SsdReaders.cpp \
 	runtime/model/SparseRowStore.cpp \
+	runtime/model/TokenRows.cpp \
 	runtime/model/WeightImages.cpp \
 	runtime/model/GgufPreparation.cpp \
 	runtime/model/OqhImage.cpp \

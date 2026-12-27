@@ -569,6 +569,9 @@ std::vector<Image> targetImages(const GgufFile &file, const QwenTargetDimensions
   images.push_back(embedding.finish());
   if (options.streamTable && g.streamsTokenTable && problems.empty())
     images.back().streamedRows = tableRows(file, tokens, g.hiddenSize);
+  if (options.streamTokens && !g.pleWidth() && !file.rotation() && problems.empty() &&
+      file.require("token_embd.weight").type == ggml::kBF16)
+    images.back().tokenRows = tableRows(file, "token_embd.weight", g.hiddenSize);
   if (g.pleWidth()) {
     const std::string table = "per_layer_token_embd.weight";
     Builder b(file, g, problems, "ple.bin", g.pleLayer, kTableImageType, options);
@@ -635,7 +638,7 @@ std::vector<StreamedExperts> streamedExperts(std::span<const Image> layers) {
   return result;
 }
 
-uint64_t loadedBytes(const Image &image) { return image.streamedRows ? 0 : image.bytes; }
+uint64_t loadedBytes(const Image &image) { return image.streamedRows || image.tokenRows ? 0 : image.bytes; }
 
 WeightForm weightForm(uint32_t type, WeightReader reader, Float16Weights weights, bool exactMxfp8,
                       bool exactBfloat16) noexcept {

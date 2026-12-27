@@ -561,6 +561,7 @@ ModelFiles readModelFiles(metal::MetalBackend &backend, const RuntimeResourcesCo
   files.weights = model::streamableWeights(config.modelRoot, config.model,
                                            {.streamExperts = true,
                                             .streamTable = config.pleMemory.mode != StreamedSetting::Mode::Off,
+                                            .streamTokens = config.streamTokens,
                                             .weights = config.weights});
   // A table that may stream goes through its smallest row cache here.
   files.target = model::plannedTarget(
@@ -568,6 +569,7 @@ ModelFiles readModelFiles(metal::MetalBackend &backend, const RuntimeResourcesCo
       {.streamedTableBytes = files.weights.tableBytes ? files.weights.tableMinimumBytes : 0,
        .readers = readers,
        .weights = config.weights,
+       .streamTokens = config.streamTokens,
        .verifyRows = config.verifyRows,
        .lanes = config.lanes});
   files.geometry = model::targetGeometry(files.target);
@@ -881,6 +883,7 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
                                .expertFileCache = config.expertFileCache,
                                .readers = readers,
                                .weights = config.weights,
+                               .streamTokens = config.streamTokens,
                                .verifyRows = config.verifyRows,
                                .lanes = config.lanes});
     requireLoadedModel(loaded);
@@ -899,6 +902,10 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
     throw RuntimeResourcesError(RuntimeResourceStage::MemoryPlanning, error.what());
   }
 
+  if (loaded.tokenRows())
+    logLine("The token table stays in its file, read through the macOS file cache (--token-table ssd).");
+  else if (config.streamTokens)
+    logLine("--token-table ssd ignored: the token table of ", config.model.name, " loads with the weights.");
   if (model::SparseRowStore *table = loaded.streamedTable())
     table->commit();
   weights = {.targetWeightsBytes = loaded.targetActualAllocatedBytes(),

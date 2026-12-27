@@ -388,7 +388,7 @@ metal::MetalBuffer Inkling2LoopTarget::addPrefillEnd(PrefillStep &step) const {
 
 void Inkling2LoopTarget::addDraftEmbedding(metal::CommandGraph &graph, metal::MetalBuffer tokens,
                                            metal::MetalBuffer hidden, uint32_t rows) const {
-  addEmbedding(graph, std::move(tokens), hidden, rows, ops::StepKind::Decode);
+  QwenTarget::addDraftEmbedding(graph, std::move(tokens), hidden, rows);
   ops::Normalization::addRms(graph, hidden, weights_.embeddingNorm, hidden, geometry_.hiddenSize, rows);
 }
 

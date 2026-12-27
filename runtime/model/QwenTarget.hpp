@@ -60,6 +60,7 @@ using QwenMixerWeights = std::variant<QwenGdnWeights, QwenAttentionWeights>;
 
 class ExpertStore;
 class SparseRowStore;
+class TokenRows;
 
 // `experts` and `streamedTable` are set where the routed experts or the table stream from their files.
 struct QwenTargetWeightsBase {
@@ -70,6 +71,8 @@ struct QwenTargetWeightsBase {
   std::string manifestFingerprintSha256;
   std::shared_ptr<ExpertStore> experts;
   std::shared_ptr<SparseRowStore> streamedTable;
+  // Set where the token table stays in its file: tokenEmbedding is then empty.
+  std::shared_ptr<const TokenRows> tokenRows;
 };
 
 template <class Layout, class Layer> struct QwenTargetWeights final : QwenTargetWeightsBase {
@@ -454,7 +457,10 @@ public:
   virtual void addVerifyInput(metal::CommandGraph &graph, const QwenVerifyInput &input) const;
   void addEmbedding(metal::CommandGraph &graph, metal::MetalBuffer tokens,
                     metal::MetalBuffer hidden, uint32_t rows, ops::StepKind step) const;
-  // The embeddings of the draft's own tokens, normed where the target's first layer reads them through a norm.
+  // The token table where it stays in its file, else null.
+  [[nodiscard]] const std::shared_ptr<const TokenRows> &tokenRows() const noexcept { return weightsBase_.tokenRows; }
+  // The embeddings of the draft's own tokens, normed where the target's first layer reads them through a norm. With
+  // tokenRows() the caller gathers them into `hidden` first: a draft's part of a command has no host steps.
   virtual void addDraftEmbedding(metal::CommandGraph &graph, metal::MetalBuffer tokens,
                                  metal::MetalBuffer hidden, uint32_t rows) const;
   // Whether that stages a streamed token table's rows at once: the host has written the tokens.

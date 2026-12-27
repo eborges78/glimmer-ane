@@ -120,6 +120,8 @@ struct RuntimeResourcesConfig {
   StreamedSetting pleMemory;
   // Whether a streamed table's rows are read through the file cache.
   model::TableFileCache pleFileCache = model::TableFileCache::Auto;
+  // Leaves a GGUF's BF16 token table in its file, whose rows host steps read; ignored for any other table.
+  bool streamTokens = false;
   // Streams the routed experts through a store of a fixed size, or loads them; ignored for a dense target.
   StreamedSetting expertMemory;
   // Allows cached reads of streamed experts during decode.

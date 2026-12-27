@@ -85,7 +85,7 @@ TargetWeights loadTarget(metal::MetalBackend &backend, WeightImages &images, con
         }
         case TargetSource::Gguf: {
           GgufTargetLoader loader(backend, images, findTargetGgufs(directory), ggufTargetPlan(layout), table,
-                                  experts, options.weights);
+                                  experts, options.weights, options.streamTokens);
           if (splitHead) loader.splitHead();
           return readTarget(backend, images, descriptor, layout, std::ref(loader));
         }
@@ -182,7 +182,7 @@ std::string stepCostsKey(const LoadedModel &model, const kv::PageStorage &kvPage
          std::to_string(static_cast<int>(operators.linear().int8Activations())) + " split head " +
          std::to_string(splitHead) + " experts " +
          std::to_string(experts.capBytes) + " floor " + std::to_string(experts.floorBytes) + " table " +
-         std::to_string(table ? table->committedBytes() : 0) + " device " + backend.capabilities().deviceName +
+         std::to_string(table ? table->committedBytes() : 0) + (model.tokenRows() ? " tokens ssd" : "") + " device " + backend.capabilities().deviceName +
          " macos " + kernel("kern.osproductversion") + " " + kernel("kern.osversion") + " build " +
          std::string(buildId);
 }

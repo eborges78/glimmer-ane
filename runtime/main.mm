@@ -134,7 +134,7 @@ void printUsage(std::string_view executable) {
       " [--max-cache-disk-writes BYTES] [--cache-history-spacing TOKENS]"
       " [--idle-release SECONDS|off] [--idle-sleep prevent|allow] [--ane on|off] [--ane-calibration again]"
       " [--activations auto|bf16] [--weights original|auto] [--relaunch-context TOKENS]"
-      " [--ple-memory BYTES|auto|off] [--ple-file-cache on|off|auto]"
+      " [--ple-memory BYTES|auto|off] [--ple-file-cache on|off|auto] [--token-table memory|ssd]"
       " [--expert-memory BYTES|auto|off] [--expert-file-cache on|off] [--sparse-kv-memory BYTES|auto]"
       " [--kv-spill always] [--verify-rows auto|all]"
       " [--max-concurrent-requests REQUESTS] [--loop-adapter DIRECTORY]");

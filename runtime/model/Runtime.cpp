@@ -17,6 +17,7 @@
 #include "model/StepCosts.hpp"
 #include "model/StepScratch.hpp"
 #include "model/Thinking.hpp"
+#include "model/TokenRows.hpp"
 #include "model/VerifyBudget.hpp"
 
 #include "metal/CommandGraph.hpp"
@@ -2364,6 +2365,45 @@ struct Runtime::Impl {
     draftModel.addLayers(graph, draftDecodeBuffers(entries), lanes, lengths);
   }
 
+  // The embeddings of a draft step on `anchors`, where the token table stays in its file.
+  void gatherDraftRows(std::span<const uint32_t> anchors) const {
+    const auto lanes = static_cast<uint32_t>(anchors.size());
+    if (const auto &table = targetModel->tokenRows())
+      gatherDraftRows(*table, anchors, draftRows(DecodeTensor::DraftHidden0, lanes), draftModel.blockRows(lanes),
+                      geometry.target.maskToken);
+  }
+
+  static void gatherDraftRows(const TokenRows &table, std::span<const uint32_t> anchors, const MetalBuffer &rows,
+                              uint32_t block, uint32_t maskToken) {
+    std::vector<uint32_t> tokens(anchors.size() * block, maskToken);
+    for (size_t lane = 0; lane < anchors.size(); ++lane)
+      tokens[lane * block] = anchors[lane];
+    table.gather(tokens, {contents<uint8_t>(rows, "draft embeddings"), rows.sizeBytes()}, false);
+  }
+
+  // As gatherDraftRows, for the tail of this cycle: once its verify retained, so that the tail waits for the rows. The
+  // anchors are those of draft_ahead.
+  void encodeDraftRowsAhead(CommandGraph &graph, uint32_t lanes) const {
+    if (!targetModel->tokenRows())
+      return;
+    graph.host([table = targetModel->tokenRows(), retained = decodeArena->batchSlice(DecodeTensor::RetainedCount, lanes),
+                layout = decodeArena->batchSlice(DecodeTensor::LaneLayout, lanes),
+                output = decodeArena->all(DecodeTensor::OutputTokens),
+                rows = draftRows(DecodeTensor::DraftHidden0, lanes), block = draftModel.blockRows(lanes),
+                maskToken = geometry.target.maskToken, lanes] {
+      const auto *kept = contents<uint32_t>(retained, "retained counts");
+      const auto *laneRows = contents<ops::LaneRows>(layout, "lane rows");
+      const auto *tokens = contents<uint32_t>(output, "output tokens");
+      std::array<uint32_t, kLaneCount> anchors{};
+      for (uint32_t lane = 0; lane < lanes; ++lane) {
+        const uint64_t source = uint64_t{laneRows[lane].first} + kept[lane] - 1;
+        const bool valid = kept[lane] && kept[lane] <= kDecodeRows && source < output.sizeBytes() / sizeof(uint32_t);
+        anchors[lane] = valid ? tokens[source] : maskToken;
+      }
+      gatherDraftRows(*table, std::span(anchors).first(lanes), rows, block, maskToken);
+    }, {}, metal::HostStepGpu::Awake);
+  }
+
   // Derives each lane's next position and anchor as the tail does. Call before the host acts on the results.
   void deriveDraftAhead(std::span<const DecodeLaneResult> lanes, std::span<const ModelBatchItem> items) {
     if (!draftAhead || draftAhead->derived)
@@ -3699,6 +3739,12 @@ Runtime::decodeAsync(const BatchPlan &plan,
     lane.drafted = drafted;
   // The GPU derives the next draft's tokens, and a streamed token table's rows wait for the host.
   ahead = ahead && !impl_->targetModel->stagesDraftTokens();
+  if (drafted && layers == Impl::DraftLayers::Run) {
+    std::array<uint32_t, kLaneCount> anchors{};
+    for (uint32_t lane = 0; lane < width; ++lane)
+      anchors[lane] = lanes[lane].currentAnchor;
+    impl_->gatherDraftRows(std::span(anchors).first(width));
+  }
 
   const std::span<Impl::Request *const> entries(requests.data(), width);
   CommandGraph draft = impl_->newGraph(Impl::GraphSite::DecodeDraft);
@@ -3738,6 +3784,8 @@ Runtime::decodeAsync(const BatchPlan &plan,
     if (constrained)
       target.hold([exchange](const metal::HostStepTiming &timing) { exchange->hold = timing; });
     impl_->encodeVerifyCommit(target, entries, items, {maximumRetained.data(), width}, step);
+    if (ahead)
+      impl_->encodeDraftRowsAhead(target, width);
     impl_->recordGraph(Impl::GraphSite::DecodeTarget, target);
     return target.command();
   };

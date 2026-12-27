@@ -290,6 +290,15 @@ void testVerifyRows() {
           "--verify-rows auto was not the engine's rule");
 }
 
+// The token table loads unless asked to stay in its file.
+void testTokenTableDefault() {
+  const ModelDirectory model;
+  require(!parse(model, {"auto", "auto"}).resources.streamTokens &&
+              !parse(model, {"auto", "auto", "--token-table", "memory"}).resources.streamTokens &&
+              parse(model, {"auto", "auto", "--token-table", "ssd"}).resources.streamTokens,
+          "--token-table must default to memory");
+}
+
 // --ple-file-cache is auto unless given, the engine's as the server's: an
 // MLX checkpoint's table reads through the file cache on a Mac of 48 GiB or
 // more, and a GGUF's table, or any table on a smaller Mac, as off
@@ -386,6 +395,8 @@ void testRefusals() {
     refuses({"auto", "auto", "--ple-file-cache", value}, "--ple-file-cache requires on, off or auto");
   for (const char *value : {"auto", "ON", "true", ""})
     refuses({"auto", "auto", "--expert-file-cache", value}, "--expert-file-cache requires on or off");
+  for (const char *value : {"auto", "SSD", "on", ""})
+    refuses({"auto", "auto", "--token-table", value}, "--token-table requires ssd or memory");
   for (const char *size : {"0", "16G", "Auto", ""})
     refuses({"auto", "auto", "--expert-memory", size},
             "--expert-memory requires a positive byte count, auto or off");
@@ -500,6 +511,7 @@ int main(int argc, char **argv) {
     testInt8Activations();
     testVerifyRows();
     testPleFileCacheDefault();
+    testTokenTableDefault();
     testStreamedMemoryAndSpill();
     testRefusals();
     testARelaunchKeepsItsFirstEnginesMaxContext();

@@ -202,6 +202,11 @@ OPTIONS = {
         {"off": "off", "on": "on"},
         ("", "auto", "ON", "true"),
     ),
+    "--token-table": values(
+        "--token-table",
+        {"memory": "memory", "ssd": "ssd"},
+        ("", "auto", "SSD", "on"),
+    ),
     "--sparse-kv-memory": values(
         "--sparse-kv-memory",
         {"auto": None, "AUTO": None, "1200M": 1200 * 1024**2},

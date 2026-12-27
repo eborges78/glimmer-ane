@@ -54,6 +54,7 @@ struct ModelLoadOptions final {
   bool expertFileCache = false;
   std::shared_ptr<SsdReaders> readers;
   gguf::Float16Weights weights = gguf::Float16Weights::Published;
+  bool streamTokens = false;
   VerifyRows verifyRows = VerifyRows::Auto;
   uint32_t lanes = ExecutionLimits::defaultLanes;
 };
@@ -103,6 +104,10 @@ struct LoadedModel final {
     return images->deferredBytes() - expertStore()->stats().loanBytes;
   }
   // Null unless a table streams.
+  // The token table where it stays in its file, else null.
+  [[nodiscard]] const TokenRows *tokenRows() const noexcept {
+    return std::visit([](const auto &weights) -> const TokenRows * { return weights.tokenRows.get(); }, target);
+  }
   [[nodiscard]] SparseRowStore *streamedTable() const noexcept {
     return std::visit([](const auto &weights) -> SparseRowStore * { return weights.streamedTable.get(); }, target);
   }

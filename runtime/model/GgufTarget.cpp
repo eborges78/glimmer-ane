@@ -1,5 +1,6 @@
 #include "model/GgufTarget.hpp"
 #include "model/GgufPreparation.hpp"
+#include "model/TokenRows.hpp"
 
 #include <algorithm>
 #include <regex>
@@ -47,16 +48,17 @@ std::vector<std::filesystem::path> findTargetGgufs(const std::filesystem::path &
 GgufTargetLoader::GgufTargetLoader(metal::MetalBackend &backend, WeightImages &images,
                                    const std::vector<std::filesystem::path> &paths, const GgufTargetPlan &plan,
                                    SparseRowStoreOptions table, ExpertStoreOptions experts,
-                                   gguf::Float16Weights weights)
-    : GgufTargetLoader(backend, images, std::make_shared<Planned>(paths), plan, std::move(table), experts, weights) {}
+                                   gguf::Float16Weights weights, bool streamTokens)
+    : GgufTargetLoader(backend, images, std::make_shared<Planned>(paths), plan, std::move(table), experts, weights,
+                       streamTokens) {}
 
 GgufTargetLoader::GgufTargetLoader(metal::MetalBackend &backend, WeightImages &images,
                                    std::shared_ptr<Planned> planned, const GgufTargetPlan &plan,
                                    SparseRowStoreOptions table, ExpertStoreOptions experts,
-                                   gguf::Float16Weights weights)
+                                   gguf::Float16Weights weights, bool streamTokens)
     : TargetImages(backend, images, std::shared_ptr<std::vector<gguf::Image>>(planned, &planned->images),
                    [planned] { planned->source.checkUnchanged(); }, plan.layerImages, std::move(table),
-                   experts, weights),
+                   experts, weights, streamTokens),
       planned_(std::move(planned)) {
   const gguf::PlanOptions options = readingValues(planOptions());
   planned_->images = plan.images(planned_->source.file(), options);
@@ -74,6 +76,20 @@ std::optional<TargetImages::StreamedTable> GgufTargetLoader::streamTable() const
           table, openRowReader(std::shared_ptr<const WeightSource>(planned_, &source), tableFileCache(false), table),
           tableOptions()),
       rows.format, tableRecord(*plan)};
+}
+
+std::optional<TargetImages::StreamedTokens> GgufTargetLoader::streamTokens() const {
+  const gguf::Image &plan = embeddingPlan();
+  if (!plan.tokenRows) return std::nullopt;
+  const gguf::StreamedRows &rows = *plan.tokenRows;
+  const WeightSource &source = file().source(rows.file);
+  source.checkUnchanged();
+  const SparseRowTable table{rows.tensor, rows.rows, rows.rowBytes, rows.offset};
+  return StreamedTokens{
+      std::make_shared<TokenRows>(
+          table, openRowReader(std::shared_ptr<const WeightSource>(planned_, &source), TableFileCache::On, table),
+          tableOptions().readers),
+      tableRecord(plan)};
 }
 
 } // namespace splash::model

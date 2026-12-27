@@ -3,6 +3,7 @@
 #include "model/Flint.hpp"
 #include "model/Qwen3_6Moe.hpp"
 #include "model/Qwen3_8.hpp"
+#include "model/TokenRows.hpp"
 #include "model/WeightStore.hpp"
 #include "ops/AneFfn.hpp"
 #include "ops/Embedding.hpp"
@@ -19,6 +20,24 @@
 
 namespace splash::model {
 namespace {
+
+// The most rows whose gather, mostly copies of cached pages, is about as short as the GPU's wake-up.
+constexpr uint32_t kAwakeTokenRows = 64;
+
+// Gathers token rows from their file on the CPU, between the GPU's work.
+void addStreamedRows(metal::CommandGraph &graph, const std::shared_ptr<const TokenRows> &table,
+                     metal::MetalBuffer tokens, metal::MetalBuffer output, uint32_t rows, ops::FloatOutput element) {
+  const bool widened = element == ops::FloatOutput::Float32;
+  const uint64_t outputBytes = uint64_t{rows} * table->table().rowBytes * (widened ? 2 : 1);
+  if (!tokens.contents() || !output.contents() || tokens.sizeBytes() < uint64_t{rows} * sizeof(uint32_t) ||
+      output.sizeBytes() < outputBytes)
+    throw std::invalid_argument("token rows from a file take shared buffers that hold them");
+  graph.host([table, tokens = std::move(tokens), output = std::move(output), rows, outputBytes,
+              widened] {
+    table->gather({static_cast<const uint32_t *>(tokens.contents()), rows},
+                  {static_cast<uint8_t *>(output.contents()), outputBytes}, widened);
+  }, {}, rows <= kAwakeTokenRows ? metal::HostStepGpu::Awake : metal::HostStepGpu::Idle);
+}
 
 // A sequence and each state it captures bind every GDN layer's cells, and the auxiliary cells if there are any.
 void requirePrefillStates(const QwenTargetGeometry &geometry, const QwenTargetPrefillSequence &sequence) {
@@ -127,12 +146,18 @@ void QwenTarget::addEmbedding(metal::CommandGraph &graph,
                               metal::MetalBuffer tokens,
                               metal::MetalBuffer hidden,
                               uint32_t rows, ops::StepKind step) const {
+  const ops::FloatOutput element = geometry_.residualElement();
+  if (weightsBase_.tokenRows) {
+    addStreamedRows(graph, weightsBase_.tokenRows, std::move(tokens), std::move(hidden), rows, element);
+    return;
+  }
   const ops::EmbeddingWeights table = tokenTable(graph, tokens, rows, step, false);
-  ops::Embedding::add(graph, std::move(tokens), table, std::move(hidden), rows, geometry_.residualElement());
+  ops::Embedding::add(graph, std::move(tokens), table, std::move(hidden), rows, element);
 }
 
 void QwenTarget::addDraftEmbedding(metal::CommandGraph &graph, metal::MetalBuffer tokens, metal::MetalBuffer hidden,
                                    uint32_t rows) const {
+  if (weightsBase_.tokenRows) return;
   const ops::EmbeddingWeights table = tokenTable(graph, tokens, rows, ops::StepKind::Decode, true);
   ops::Embedding::add(graph, std::move(tokens), table, std::move(hidden), rows);
 }

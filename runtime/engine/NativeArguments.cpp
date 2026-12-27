@@ -177,6 +177,8 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
       resources.pleFileCache = value == "on"     ? model::TableFileCache::On
                                : value == "auto" ? model::TableFileCache::Auto
                                                  : model::TableFileCache::Off;
+    } else if (option == "--token-table") {
+      resources.streamTokens = isFirst("ssd", "memory");
     } else if (option == "--expert-memory") {
       resources.expertMemory = parseStreamedSetting(option, value);
     } else if (option == "--expert-file-cache") {

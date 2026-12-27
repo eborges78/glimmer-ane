@@ -600,6 +600,20 @@ SERVE_OPTIONS = (
         needs="streamed_table",
     ),
     ServeOption(
+        "--token-table",
+        "memory",
+        dict(
+            choices=("memory", "ssd"),
+            default="memory",
+            help="where a GGUF's BF16 token table stays: ssd reads the rows of "
+            "each step's tokens from the file, through the macOS file cache, "
+            "in place of the whole table in memory (2.5 GiB of Muse Glimmer's); "
+            "a quantized table, an MLX checkpoint's and a PLE model's load either "
+            "way (default: memory)",
+        ),
+        engine=EngineArgument("--token-table"),
+    ),
+    ServeOption(
         "--expert-memory",
         "memory",
         dict(
