@@ -20,8 +20,9 @@ bool quantizedStorage(const std::string &dtype) {
 class Builder {
 public:
   Builder(const SafetensorsCheckpoint &checkpoint, std::string name, uint32_t layer, uint32_t type,
-          const gguf::PlanOptions &options)
-      : checkpoint_(checkpoint), image_(std::move(name), layer, type, false, options.uniformQ4K) {}
+          uint64_t blockFormats, const gguf::PlanOptions &options)
+      : checkpoint_(checkpoint), formats_(blockFormats),
+        image_(std::move(name), layer, type, false, options.uniformQ4K) {}
 
   void stored(const std::string &name, const std::vector<uint64_t> &shape) {
     const SourceTensor &tensor = require(name, shape);
@@ -30,14 +31,23 @@ public:
   }
 
   // Rows of the parts in order: af4g64 planes of BF16 tensors or, with `fractionalQ4`, Q4_K planes of INT4 modules.
+  // Parts stored as a GGUF's blocks, one format for all, keep it.
   void projection(std::initializer_list<std::pair<std::string, uint64_t>> parts, uint64_t columns,
                   bool fractionalQ4 = false) {
-    const uint32_t id = fractionalQ4 ? GGUF_FMT_Q4K : GGUF_FMT_AF4G64;
+    const uint32_t blocks = blockFormat(parts.begin()->first);
+    const uint32_t id = blocks != GGUF_FMT_COUNT ? blocks : fractionalQ4 ? GGUF_FMT_Q4K : GGUF_FMT_AF4G64;
     const QuantFormat &format = kQuantFormats[id];
     std::vector<gguf::TensorRows> sources;
     uint64_t rows = 0;
     for (const auto &[name, count] : parts) {
-      if (fractionalQ4) {
+      if (blocks != GGUF_FMT_COUNT) {
+        const SourceTensor &tensor = checkpoint_.require(blockName(name, id));
+        const uint64_t rowBytes = ggufRowBytes(format, columns);
+        if (tensor.dtype != "U8" || tensor.shape != std::vector<uint64_t>{count, rowBytes})
+          throw WeightStoreError("source tensor type or shape does not match: " + blockName(name, id));
+        sources.push_back({.name = name, .type = format.ggml_type, .offset = tensor.offset, .rows = count,
+                           .rowBytes = rowBytes, .file = tensor.file});
+      } else if (fractionalQ4) {
         if (checkpoint_.find(name + ".weight"))
           throw WeightStoreError("expected a packed INT4 draft projection: " + name);
         sources.push_back(safetensors::fractionalQuantized(checkpoint_, name, count, columns));
@@ -61,6 +71,15 @@ public:
   [[nodiscard]] gguf::Image finish() { return image_.finish(); }
 
 private:
+  static std::string blockName(const std::string &module, uint32_t format) {
+    return module + ".weight_" + kQuantFormats[format].name;
+  }
+  // The format of a module's GGUF blocks, GGUF_FMT_COUNT where it holds none.
+  uint32_t blockFormat(const std::string &module) const {
+    uint32_t format = 0;
+    while (format < GGUF_FMT_COUNT && !(formats_ >> format & 1 && checkpoint_.find(blockName(module, format)))) ++format;
+    return format;
+  }
   // A quantized draft holds no tensor of the release's to read, so its dtype gets a message of its own.
   const SourceTensor &require(const std::string &name, const std::vector<uint64_t> &shape) const {
     const SourceTensor &tensor = checkpoint_.require(name);
@@ -72,12 +91,13 @@ private:
   }
 
   const SafetensorsCheckpoint &checkpoint_;
+  uint64_t formats_;
   gguf::ImageBuilder image_;
 };
 
 gguf::Image layerImage(const SafetensorsCheckpoint &checkpoint, const DFlashDraftLayout &layout, uint32_t layer,
                        const gguf::PlanOptions &options) {
-  Builder b(checkpoint, "layer-" + std::to_string(layer) + ".bin", layer, 0, options);
+  Builder b(checkpoint, "layer-" + std::to_string(layer) + ".bin", layer, 0, layout.blockFormats, options);
   const std::string prefix = "layers." + std::to_string(layer) + ".";
   const std::string attention = prefix + "self_attn.";
   const uint64_t hidden = layout.hiddenSize, kv = uint64_t{layout.kvHeads} * layout.attentionHeadDimension;
@@ -102,7 +122,7 @@ gguf::Image layerImage(const SafetensorsCheckpoint &checkpoint, const DFlashDraf
 
 gguf::Image modelImage(const SafetensorsCheckpoint &checkpoint, const DFlashDraftLayout &layout,
                        const gguf::PlanOptions &options) {
-  Builder b(checkpoint, "model.bin", layout.layers, 1, options);
+  Builder b(checkpoint, "model.bin", layout.layers, 1, layout.blockFormats, options);
   const std::string selector = "candidate_selector.";
   const uint64_t hidden = layout.hiddenSize;
   b.projection({{"fc", hidden}}, layout.targetHiddenSize(), layout.fractionalQ4);

@@ -299,12 +299,18 @@ decodeTensorBytes(const RuntimeGeometry &geometry,
 
 namespace {
 
-// The selector and the convolutions never use Q4_K.
-ops::ProjectionShape draftShape(uint32_t outputSize, uint32_t inputSize, bool fractionalQ4 = false) {
-  const uint32_t format = fractionalQ4 ? GGUF_FMT_Q4K : GGUF_FMT_AF4G64;
-  return ops::Projection(outputSize, inputSize,
-                         ops::BlockWeights{{ops::QuantizedSegment::planes(format, outputSize, inputSize, {}, {}, {})}})
-      .shape();
+// The most rows a projection of the draft stores in any format it may load. The selector and the convolutions use Q4_K
+// only as a GGUF's blocks.
+uint32_t draftStorageRows(const ops::Linear &linear, uint32_t rows, const DFlashDraftLayout &draft, uint32_t outputSize,
+                          uint32_t inputSize, bool fractionalQ4 = false) {
+  const uint64_t formats = draft.blockFormats | uint64_t{1} << (fractionalQ4 ? GGUF_FMT_Q4K : GGUF_FMT_AF4G64);
+  uint32_t storage = 0;
+  for (uint32_t format = 0; format < GGUF_FMT_COUNT; ++format)
+    if (formats >> format & 1)
+      storage = std::max(storage, linear.storageRows(rows, ops::Projection(outputSize, inputSize,
+                             ops::BlockWeights{{ops::QuantizedSegment::planes(format, outputSize, inputSize, {}, {}, {})}})
+                             .shape()));
+  return storage;
 }
 
 } // namespace
@@ -313,15 +319,16 @@ uint32_t draftStepLanes(const RuntimeGeometry &geometry, const ops::ExecutionPla
   const auto &d = geometry.draft;
   const auto &t = geometry.target;
   const uint32_t rows = lanes * operators.draftBlockRows(d.longestBlock, lanes);
-  uint32_t storage = operators.draftLinear().storageRows(rows, draftShape(d.dynamicSize, d.hiddenSize));
+  const ops::Linear &linear = operators.draftLinear();
+  uint32_t storage = draftStorageRows(linear, rows, d, d.dynamicSize, d.hiddenSize);
   for (const auto &[output, input] : {std::pair{d.qkvSize, d.hiddenSize},
                                       {d.hiddenSize, d.attentionSize}, {d.intermediateSize, d.hiddenSize},
                                       {d.hiddenSize, d.intermediateSize}, {d.hiddenSize, d.targetHiddenSize()},
                                       {d.contextKvSize(), d.hiddenSize}})
-    storage = std::max(storage, operators.draftLinear().storageRows(rows, draftShape(output, input, d.fractionalQ4)));
+    storage = std::max(storage, draftStorageRows(linear, rows, d, output, input, d.fractionalQ4));
   // The lanes' packed proposal rows go through the selector and the vocabulary head, whole or as a subset's view.
   const uint32_t proposals = rows - lanes;
-  storage = std::max(storage, operators.draftLinear().storageRows(proposals, draftShape(d.selectorRank, d.hiddenSize)));
+  storage = std::max(storage, draftStorageRows(linear, proposals, d, d.selectorRank, d.hiddenSize));
   for (const ops::ProjectionShape &shape : t.decodeProjections)
     if (shape.inputSize == t.hiddenSize &&
         (shape.outputSize == t.vocabularySize || shape.outputSize == t.draftVocabulary.columns(t.vocabularySize) ||

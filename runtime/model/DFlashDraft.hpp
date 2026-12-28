@@ -80,6 +80,8 @@ struct DFlashDraftLayout final {
   bool causalAttention = false;
   // Muse Glimmer's packed INT4 assistant: its context, attention and MLP projections are fractional_q4.
   bool fractionalQ4 = false;
+  // The formats (bit GGUF_FMT_*) of a draft whose projections are a GGUF's blocks, each named by its tensor; else 0.
+  uint64_t blockFormats = 0;
   double rmsEpsilon = SPLASH_RMS_EPSILON;
   // The target layers whose rows the draft reads, ascending: the first targetLayerCount.
   std::array<uint32_t, ExecutionLimits::maximumDraftTargetLayers> targetLayers{};

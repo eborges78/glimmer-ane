@@ -122,6 +122,8 @@ def _draft_types(config):
     quant = models.read_json(config).get("quantization_config")
     if quant is None:
         return {}
+    if isinstance(quant, dict) and quant.get("quant_method") == "gguf":
+        return {f"weight_{name}": "U8" for name in quant.get("formats", ())}
     if not (
         isinstance(quant, dict)
         and quant.get("quant_method") == "fractional_q4"

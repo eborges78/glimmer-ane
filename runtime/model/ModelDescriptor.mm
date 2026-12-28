@@ -910,6 +910,20 @@ void requireFractionalQ4Quantization(NSDictionary *quantization, std::vector<ggu
     throw std::invalid_argument("quantization_config format of fractional_q4 must be packed");
 }
 
+// The formats a draft of GGUF blocks names (dev/tools/gguf_draft.py), as DFlashDraftLayout::blockFormats.
+uint64_t draftBlockFormats(NSDictionary *quantization) {
+  static_assert(GGUF_FMT_COUNT <= 64);
+  uint64_t formats = 0;
+  for (id name in requireArray(quantization, @"formats", "draft quantization_config formats")) {
+    uint32_t format = 0;
+    while (format < GGUF_FMT_COUNT &&
+           (quant_loader_format(format) || ![name isEqual:@(kQuantFormats[format].name)])) ++format;
+    if (format == GGUF_FMT_COUNT) throw std::invalid_argument("unsupported draft quantization_config formats");
+    formats |= uint64_t{1} << format;
+  }
+  return formats;
+}
+
 struct QuantizationMethod final {
   std::string_view name;
   void (*check)(NSDictionary *, std::vector<gguf::IntegerScheme> &);
@@ -1306,11 +1320,15 @@ ModelDescriptor describeSourceModel(std::string name, std::string_view targetFor
   }, *target);
   if (draft && stated(draft, @"quantization_config")) {
     NSDictionary *quantization = requireObject(draft, @"quantization_config", "draft quantization_config");
-    if (!std::holds_alternative<MuseGlimmerLayout>(*target) ||
-        ![quantization[@"quant_method"] isEqual:@"fractional_q4"])
-      throw std::invalid_argument("only Muse Glimmer's fractional_q4 draft loads quantized weights");
-    requireFractionalQ4Quantization(quantization, schemes);
-    dflashLayout.fractionalQ4 = true;
+    if ([quantization[@"quant_method"] isEqual:@"gguf"]) {
+      dflashLayout.blockFormats = draftBlockFormats(quantization);
+    } else {
+      if (!std::holds_alternative<MuseGlimmerLayout>(*target) ||
+          ![quantization[@"quant_method"] isEqual:@"fractional_q4"])
+        throw std::invalid_argument("only Muse Glimmer's fractional_q4 draft loads quantized weights");
+      requireFractionalQ4Quantization(quantization, schemes);
+      dflashLayout.fractionalQ4 = true;
+    }
   }
   const ops::VisionLayout vision = std::visit(
       [](const auto &layout) { return ops::visionLayout(layout.visionTower, layout.hiddenSize); }, *target);
