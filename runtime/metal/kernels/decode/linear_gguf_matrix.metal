@@ -422,17 +422,22 @@ kernel void gguf_rank_rows(device const bfloat *input [[buffer(0)]], device Gguf
   ranked[row].floor = kNoKey;
   ranked[row].norm = sqrt(total);
 }
-// The most a unit input moves a logit past its leading bits' sum (Cauchy-Schwarz), and 2^-11 |W| for the rounding.
+// The most a unit input moves a logit past its leading bits' sum, and 2^-11 |W| for the rounding. Cauchy-Schwarz bounds
+// integer codes. A codebook index's last bits hold a third of a row's norm, so that bound would reach nearly every tile:
+// there it is GGUF_SPLIT_DEVIATIONS standard deviations of a sum of the inputs' independent errors, not a certainty.
 kernel void gguf_split_norms(device uchar *w0 [[buffer(0)]], device uchar *w1 [[buffer(1)]],
                              device uchar *meta [[buffer(2)]], device float *norms [[buffer(3)]],
                              constant GgufColumnParams &p [[buffer(4)]], uint row [[threadgroup_position_in_grid]],
                              uint lane [[thread_index_in_simdgroup]]) {
   const uint groups = p.input_size / 32;
+  threadgroup half2 values[kQuantPairTableEntries], middles[kQuantPairTableEntries];
   float moved = 0.0f, whole = 0.0f;
   output_formats<float>()(p.format, [&](auto f) {
     typedef decltype(f) W;
     if constexpr (W::Id & GGUF_FMT_SPLIT) {
       typedef typename W::Leading L;
+      quant_pair_table<W>(values, lane, 32);
+      quant_pair_table<L>(middles, lane, 32);
       for (uint i = lane; i < 4 * groups; i += 32) {
         const uint g = i / 4;
         const ulong at = quant_tile_index(row, g, groups);
@@ -440,9 +445,8 @@ kernel void gguf_split_norms(device uchar *w0 [[buffer(0)]], device uchar *w1 [[
         const auto q = W::loadChunk(w0 + at * W::P0, w1 + at * W::P1, i % 4);
         const auto leading = L::loadChunk(w0 + at * L::P0, w1, i % 4);
         half4 lo, hi, near, far;
-        threadgroup half2 *none = nullptr;
-        dequant_chunk<W>(q, dequant_coef_at<W>(m, g % W::MetaGroups, q), none, lo, hi);
-        dequant_chunk<L>(leading, dequant_coef_at<L>(m, g % L::MetaGroups, leading), none, near, far);
+        dequant_chunk<W>(q, dequant_coef_at<W>(m, g % W::MetaGroups, q), values, lo, hi);
+        dequant_chunk<L>(leading, dequant_coef_at<L>(m, g % L::MetaGroups, leading), middles, near, far);
         const float4 a = float4(lo) - float4(near), b = float4(hi) - float4(far);
         moved += dot(a, a) + dot(b, b);
         whole += dot(float4(lo), float4(lo)) + dot(float4(hi), float4(hi));
@@ -450,7 +454,9 @@ kernel void gguf_split_norms(device uchar *w0 [[buffer(0)]], device uchar *w1 [[
     }
   });
   moved = simd_sum(moved), whole = simd_sum(whole);
-  if (lane == 0) norms[row] = sqrt(moved) * (1.0f + 0x1p-10f) + sqrt(whole) * 0x1p-11f;
+  const bool codebook = (p.format & (GGUF_FMT_Q4K_UNIFORM - 1)) == GGUF_FMT_IQ4XS;
+  const float reach = codebook ? min(GGUF_SPLIT_DEVIATIONS / sqrt(float(p.input_size)), 1.0f) : 1.0f;
+  if (lane == 0) norms[row] = sqrt(moved) * reach * (1.0f + 0x1p-10f) + sqrt(whole) * 0x1p-11f;
 }
 GGUF_MATRIX_ROWS(1, false, m16)
 GGUF_MATRIX_ROWS(2, false, m32)

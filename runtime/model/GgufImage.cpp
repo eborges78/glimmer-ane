@@ -680,7 +680,7 @@ void splitHead(Image &image) {
   if (image.repacks.empty()) return;
   Repack &head = image.repacks.back();
   if (head.norms || !quant_splits(head.format)) return;
-  head.plane1 = head.plane0 + head.rows * (head.columns / 32) * QUANT_LEADING_BYTES;
+  head.plane1 = head.plane0 + head.rows * (head.columns / 32) * quant_leading_bytes(head.format);
   head.norms = alignWeightOffset(image.bytes);
   image.bytes = alignWeightOffset(head.norms + head.rows * sizeof(float));
 }

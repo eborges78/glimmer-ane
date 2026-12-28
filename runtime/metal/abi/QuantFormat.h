@@ -95,12 +95,11 @@
 // Q4_K's planes of blocks whose eight subgroups share a scale s and a min s o; meta: s and o in fp16.
 #define GGUF_FMT_Q4K_UNIFORM 0x100u
 #define QUANT_UNIFORM_META_BYTES 4u
-// Added to a format of 8-bit integer codes: split planes, of each code's leading 5 bits (Q5_K's planes side by side) and
-// last 3 (Q3_K's), or the leading ones read alone.
+// Added to a format quant_splits takes: split planes, of each code's leading bits and its last ones, or the leading ones
+// read alone. 8-bit integer codes split after 5 bits (Q5_K's planes side by side, then Q3_K's), IQ4_XS's codebook
+// indices after 2 (a slot's at bit 2 (slot % 16) of word slot / 16).
 #define GGUF_FMT_SPLIT 0x200u
 #define GGUF_FMT_LEADING 0x400u
-#define QUANT_LEADING_BYTES 20u
-#define QUANT_TRAILING_BYTES 12u
 
 // An image descriptor's tensor type for an MLX affine format; no GGUF type has this form.
 #define QUANT_AFFINE_TYPE(bits, group) (0x4D4C0000u | ((bits) << 8) | (group))
@@ -217,9 +216,12 @@ inline constexpr bool quant_zero_point_format(uint32_t format) {
 // Serves zero-point formats too: both types hold the bits alike.
 inline constexpr uint32_t quant_affine_bits(uint32_t format) { return (kQuantFormats[format].ggml_type >> 8) & 0xFF; }
 inline constexpr bool quant_splits(uint32_t format) {
-  return format == GGUF_FMT_Q80 ||
+  return format == GGUF_FMT_Q80 || format == GGUF_FMT_IQ4XS ||
          ((quant_affine_format(format) || quant_zero_point_format(format)) && quant_affine_bits(format) == 8);
 }
+// The bytes a group of 32 weights takes in each of a format's split planes.
+inline constexpr uint32_t quant_leading_bytes(uint32_t format) { return format == GGUF_FMT_IQ4XS ? 8u : 20u; }
+inline constexpr uint32_t quant_trailing_bytes(uint32_t format) { return format == GGUF_FMT_IQ4XS ? 8u : 12u; }
 // Whether the words of a block_q4_K's header after d and dmin give all eight subgroups the scale d and one min.
 inline constexpr bool quant_uniform_q4k(uint32_t scales, uint32_t mins, uint32_t upper) {
   const uint32_t m = mins & 63u;
@@ -228,11 +230,12 @@ inline constexpr bool quant_uniform_q4k(uint32_t scales, uint32_t mins, uint32_t
 #ifndef __METAL_VERSION__
 // The format of an id that may be GGUF_FMT_Q4K_UNIFORM or have GGUF_FMT_SPLIT or GGUF_FMT_LEADING, with their planes.
 inline constexpr QuantFormat quant_planes(uint32_t id) {
-  QuantFormat format = kQuantFormats[id & (GGUF_FMT_Q4K_UNIFORM - 1)];
+  const uint32_t whole = id & (GGUF_FMT_Q4K_UNIFORM - 1);
+  QuantFormat format = kQuantFormats[whole];
   if (id == GGUF_FMT_Q4K_UNIFORM) format.meta_bytes = QUANT_UNIFORM_META_BYTES;
   if (id & (GGUF_FMT_SPLIT | GGUF_FMT_LEADING)) {
-    format.plane0_bytes = QUANT_LEADING_BYTES;
-    format.plane1_bytes = id & GGUF_FMT_SPLIT ? QUANT_TRAILING_BYTES : 0;
+    format.plane0_bytes = quant_leading_bytes(whole);
+    format.plane1_bytes = id & GGUF_FMT_SPLIT ? quant_trailing_bytes(whole) : 0;
   }
   return format;
 }
@@ -349,7 +352,7 @@ inline constexpr uint32_t quant_register_unit(uint32_t format) {
 // The bytes of a group of 32 weights in the planes, or in the leading ones of an id with GGUF_FMT_LEADING.
 inline constexpr uint32_t quant_plane_bytes(uint32_t id) {
   const uint32_t format = id & (GGUF_FMT_Q4K_UNIFORM - 1);
-  return id & GGUF_FMT_LEADING ? QUANT_LEADING_BYTES
+  return id & GGUF_FMT_LEADING ? quant_leading_bytes(format)
                                : kQuantFormats[format].plane0_bytes + kQuantFormats[format].plane1_bytes;
 }
 inline constexpr bool quant_wide_format(uint32_t format) { return quant_plane_bytes(format) >= 32u; }

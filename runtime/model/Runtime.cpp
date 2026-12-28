@@ -610,7 +610,7 @@ struct Runtime::Impl {
                                                 geometry.prefillChunks);
                         },
                         value.model.target)),
-        // The draft runs without the adapter, and reads a split head by its leading bits.
+        // The draft runs without the adapter, and reads a split head of integer codes by its leading bits.
         draftModel(value.model.draft, geometry.draft.longestBlock, value.backend, operators,
                    withoutLora(targetModel->vocabularyProjection()).leadingBits(),
                    geometry.target.draftVocabulary, geometry.target.draftLogitFinish(), geometry.target.stopTokens,

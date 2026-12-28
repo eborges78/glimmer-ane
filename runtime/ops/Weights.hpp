@@ -254,7 +254,7 @@ public:
   // or the leading inputs of every row, without LoRA: the caller must add that update over all inputs.
   [[nodiscard]] Projection rows(const metal::MetalBackend &backend, std::initializer_list<RowRange> ranges) const;
   [[nodiscard]] Projection leadingInputs(uint32_t inputs) const;
-  // Reads split planes by their leading bits alone.
+  // Reads split planes of integer codes by their leading bits alone; a codebook index's two lose a draft proposals.
   [[nodiscard]] Projection leadingBits() const;
   // Whether Linear::addRankedHead takes it at `rows`: one row group's at most, as past it top-k ranks cost more than a
   // whole read.

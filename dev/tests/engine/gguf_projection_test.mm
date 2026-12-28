@@ -2587,8 +2587,9 @@ void splitHeads(MetalBackend &backend) {
   slowMemory.memoryBytesPerSecond = 1'000'000'000;
   const Linear shared(slowMemory, Int8Activations::Off, StepKind::Prefill);
   const auto key = [](float v) { return std::signbit(v) ? ~std::bit_cast<uint32_t>(v) : std::bit_cast<uint32_t>(v) | 0x80000000U; };
-  for (const Fmt f : {Q80, fmtNamed("af8g64"), fmtNamed("zp8g32")})
+  for (const Fmt f : {Q80, fmtNamed("af8g64"), fmtNamed("zp8g32"), IQ4XS})
     for (const bool bound : {false, true}) {
+      if (bound && f == IQ4XS) continue;  // its norms bound independent errors, not every input
       Tensor whole = tensor(backend, f, N, K);
       const uint64_t row = rowBytes(f, K);
       if (bound) {
@@ -2608,7 +2609,8 @@ void splitHeads(MetalBackend &backend) {
         whole = tensor(backend, f, std::move(native), N, K);
       }
       const uint32_t format = f | GGUF_FMT_SPLIT;
-      const uint64_t groups = uint64_t{N} * K / 32, leading = groups * QUANT_LEADING_BYTES, codes = groups * 32;
+      const uint64_t groups = uint64_t{N} * K / 32, leading = groups * quant_leading_bytes(f),
+                     codes = leading + groups * quant_trailing_bytes(f);
       const MetalBuffer image = test::sharedBuffer(backend, codes + whole.segment.meta.sizeBytes());
       QuantizedSegment split = QuantizedSegment::planes(f, N, K, backend.view(image, 0, leading), backend.view(image, leading, codes - leading),
                                                         backend.view(image, codes, whole.segment.meta.sizeBytes()));

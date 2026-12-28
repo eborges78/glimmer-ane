@@ -159,7 +159,8 @@ Projection Projection::rows(const metal::MetalBackend &backend, std::initializer
 Projection Projection::leadingBits() const {
   Projection result = *this;
   for (QuantizedSegment &s : result.weights_.segments)
-    if (s.codes == QuantizedSegment::Codes::Split) s.codes = QuantizedSegment::Codes::Leading, s.plane1 = {};
+    if (s.codes == QuantizedSegment::Codes::Split && s.formatId != GGUF_FMT_IQ4XS)
+      s.codes = QuantizedSegment::Codes::Leading, s.plane1 = {};
   return result;
 }
 

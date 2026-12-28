@@ -117,6 +117,7 @@ struct GgufMatrixFusedParams {
 static_assert(sizeof(GgufMatrixFusedParams) == 56, "GGUF matrix fused parameters are 56 bytes on both sides");
 // A split head's ranked read (ops::Linear::addRankedHead). Logits compare by their logit_key.
 #define GGUF_RANKED_TOKENS 64u
+#define GGUF_SPLIT_DEVIATIONS 8.0f
 struct GgufRankedRow {
   uint32_t floor;                     // no greater than the key of the row's `most`-th greatest logit
   float norm;                         // of the input row

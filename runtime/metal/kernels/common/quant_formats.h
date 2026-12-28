@@ -109,6 +109,12 @@ inline uint4 quant_nibble_pairs(uint word) { return (uint4(word) >> uint4(0, 4, 
 // at 4p + 2i to 4p, plus 16 for e1.
 inline uint quant_spread1(uint bits) { return (bits & 0x5555u) | ((bits & 0xAAAAu) << 15); }
 inline uint quant_spread2(uint bits) { return (bits & 0x3333u) | ((bits & 0xCCCCu) << 14); }
+// Eight 2-bit codes, one every 4 bits.
+inline uint quant_nibbles2(uint bits) {
+  bits = (bits | bits << 8) & 0x00FF00FFu;
+  bits = (bits | bits << 4) & 0x0F0F0F0Fu;
+  return (bits | bits << 2) & 0x33333333u;
+}
 
 // The Q4_K / Q5_K header: s = d * sc, m = -dmin * mn, with group j's 6-bit sc and mn. Take the bytes with shifts:
 // indexing a thread-local array by a run-time value is slow.
@@ -679,8 +685,8 @@ QUANT_ZERO_POINT_GROUPS(4) QUANT_ZERO_POINT_GROUPS(8)
 #undef QUANT_ZERO_POINT_GROUPS
 // F's values from split planes, or with !Whole the middle of the values of the codes that share the leading bits.
 template <class F, bool Whole> struct FmtSplit {
-  enum : uint { Id = F::Id | (Whole ? GGUF_FMT_SPLIT : GGUF_FMT_LEADING), P0 = QUANT_LEADING_BYTES,
-                P1 = QUANT_TRAILING_BYTES, MetaBytes = F::MetaBytes };
+  enum : uint { Id = F::Id | (Whole ? GGUF_FMT_SPLIT : GGUF_FMT_LEADING), P0 = quant_leading_bytes(F::Id),
+                P1 = quant_trailing_bytes(F::Id), MetaBytes = F::MetaBytes };
   enum : ushort { MetaGroups = F::MetaGroups, Zero = 0, Group = F::Group };
   static constexpr constant QuantKind Kind = QuantLinear;
   static constexpr constant bool ScaleInChunk = false, OwnScales = false;
@@ -714,6 +720,38 @@ template <class F, bool Whole> struct FmtSplit {
     if constexpr (!Whole) k = {k.s * 8.0f, k.m + k.s * 3.5f};
     return k;
   }
+};
+// !Whole: the mean of the four table values that share the leading bits, over the codes of Muse Glimmer's head.
+constant half kIQ4NLMiddles[4] = {-90.5h, -27.75h, 18.5h, 73.0h};
+template <bool Whole> struct FmtSplit<FmtIQ4XS, Whole> {
+  typedef FmtIQ4XS F;
+  enum : uint { Id = F::Id | (Whole ? GGUF_FMT_SPLIT : GGUF_FMT_LEADING), P0 = quant_leading_bytes(F::Id),
+                P1 = quant_trailing_bytes(F::Id), MetaBytes = F::MetaBytes };
+  enum : ushort { MetaGroups = F::MetaGroups, Zero = 0, Group = F::Group };
+  static constexpr constant QuantKind Kind = QuantCodebook;
+  static constexpr constant bool ScaleInChunk = false, OwnScales = false;
+  typedef F::Meta Meta; typedef F::Scale Scale; typedef uint Chunk; typedef FmtSplit<F, false> Leading;
+  struct Payload { uint2 leading, last; };
+  static constexpr half value(uint i) { return Whole ? half(kIQ4NLValues[i]) : kIQ4NLMiddles[i & 3]; }
+  static Meta loadMeta(device uchar *m) { return F::loadMeta(m); }
+  static Payload load(device uchar *p0, device uchar *p1) {
+    Payload w{*((device uint2 *)p0), {}};
+    if constexpr (Whole) w.last = *((device uint2 *)p1);
+    return w;
+  }
+  static Chunk joined(uint leading, uint last) {
+    if constexpr (Whole) return quant_nibbles2(leading) << 2 | quant_nibbles2(last);
+    else return quant_nibbles2(leading);
+  }
+  static Chunk chunk(Payload w, ushort c) {
+    const ushort sh = 16 * (c & 1);
+    return joined(w.leading[c >> 1] >> sh & 0xFFFFu, w.last[c >> 1] >> sh & 0xFFFFu);
+  }
+  static Chunk loadChunk(device uchar *p0, device uchar *p1, ushort c) {
+    return joined(*((device ushort *)(p0 + 2 * c)), Whole ? *((device ushort *)(p1 + 2 * c)) : ushort(0));
+  }
+  static uint indices(Chunk q) { return q; }
+  static QuantCoef coef(Meta mt, ushort j) { return F::coef(mt, j); }
 };
 template <class F> using FmtSplitWhole = FmtSplit<F, true>;
 template <class F> using FmtSplitLeading = FmtSplit<F, false>;
@@ -770,9 +808,10 @@ inline void quant_register_format_switch(uint format, Body body) {
   }
 }
 #undef QUANT_FORMAT_CASE
-#define QUANT_SPLIT_FORMATS(X)                                                                                      \
+#define QUANT_WIDE_SPLIT_FORMATS(X)                                                                                 \
   X(FmtQ80, q80) X(FmtAF8G32, af8g32) X(FmtAF8G64, af8g64) X(FmtAF8G128, af8g128) X(FmtZP8G32, zp8g32)             \
   X(FmtZP8G64, zp8g64) X(FmtZP8G128, zp8g128)
+#define QUANT_SPLIT_FORMATS(X) QUANT_WIDE_SPLIT_FORMATS(X) X(FmtIQ4XS, iq4xs)
 struct head_quant_format {
   template <class Body> __attribute__((always_inline)) static void run(uint format, Body body) {
     switch (format) {

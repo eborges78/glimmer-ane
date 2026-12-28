@@ -557,6 +557,11 @@ bits times the norm of the input bounds how far each logit can be off, so only
 tiles that could still reach the ranks read whole codes. Every logit at or above
 the last floor is the exact one, and the sampler counts none below it. Starts of
 many lanes keep the head whole, since past 32 rows the split planes take longer.
+An IQ4_XS head splits too: the leading 2 bits of each index, then the other 2. Its
+last bits hold a third of a row's norm, so the bound above would reach nearly every
+tile. Its norms are 8 standard deviations (`GGUF_SPLIT_DEVIATIONS`) of a sum of
+independent errors instead: a logit could pass them, though none did on the states
+measured.
 
 `metal/abi/QuantFormat.h` lists the formats and `kernels/common/quant_formats.h`
 decodes them. The tables and the decoding follow llama.cpp, whose notice
