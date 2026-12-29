@@ -540,6 +540,10 @@ extension LaunchOption {
             section: .memory, kind: .choice(standard: "Auto", choices: [("on", "On"), ("off", "Off")], custom: nil),
             requires: [Requirement("Choose Auto or a size for “PLE table”.") { $0["--ple-memory"] != "off" }]),
         LaunchOption(
+            flag: "--token-table", title: "Token table",
+            help: "SSD reads the rows of a GGUF’s BF16 token table from its file as tokens need them, which frees 2.7 GB with Muse Glimmer.",
+            section: .memory, kind: .choice(standard: "Memory", choices: [("ssd", "SSD")], custom: nil)),
+        LaunchOption(
             flag: "--sparse-kv-memory", title: "Sparse KV cache",
             help: "Memory for the sparse-attention KV blocks Qwen3.8-Flash-Next and Qwen4-35B-A3B read back from the SSD. A size below its floor is refused.",
             section: .memory, kind: .choice(standard: "Auto", choices: [], custom: size(example: "1200M")),

@@ -1076,6 +1076,7 @@ def main_args(**overrides):
             "binary": "splash",
             "ple_memory": None,
             "ple_file_cache": "auto",
+            "token_table": "memory",
             "expert_memory": None,
             "expert_file_cache": "off",
             "sparse_kv_memory": None,
