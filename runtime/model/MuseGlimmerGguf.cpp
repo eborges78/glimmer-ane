@@ -57,19 +57,25 @@ std::vector<gguf::Section> muse_glimmer::layerSections(const MuseGlimmerLayout &
   const auto add = [&](Kind kind, const std::string &name, uint64_t rows, uint64_t columns = 0) -> gguf::Section & {
     return sections.emplace_back(gguf::Section{kind, p + name, rows, columns});
   };
+  const Kind matrix = layout.neuralLayers ? Kind::Elsewhere : Kind::Quantized;
   add(Kind::Norm, "attn_norm.weight", hidden);
-  add(Kind::Quantized, "attn_q.weight", 2 * width, hidden).gathered = {{p + "attn_q.weight", 0, width, queryKeyOrder},
-                                                                       {p + "attn_gate.weight", 0, width}};
-  add(Kind::Quantized, "attn_k.weight", kvRows, hidden).order = queryKeyOrder;
-  add(Kind::Quantized, "attn_v.weight", kvRows, hidden);
+  if (layout.neuralLayers) {
+    add(matrix, "attn_q.weight", width, hidden);
+    add(matrix, "attn_gate.weight", width, hidden);
+  } else {
+    add(matrix, "attn_q.weight", 2 * width, hidden).gathered = {{p + "attn_q.weight", 0, width, queryKeyOrder},
+                                                                {p + "attn_gate.weight", 0, width}};
+  }
+  add(matrix, "attn_k.weight", kvRows, hidden).order = queryKeyOrder;
+  add(matrix, "attn_v.weight", kvRows, hidden);
   add(Kind::Norm, "attn_q_norm.weight", head).order = queryKeyOrder;
   add(Kind::Norm, "attn_k_norm.weight", head).order = queryKeyOrder;
-  add(Kind::Quantized, "attn_output.weight", hidden, layout.attentionWidth);
+  add(matrix, "attn_output.weight", hidden, layout.attentionWidth);
   add(Kind::Norm, "post_attention_norm.weight", hidden);
   add(Kind::Norm, "ffn_norm.weight", hidden);
-  add(Kind::Quantized, "ffn_gate.weight", layout.intermediateSize, hidden);
-  add(Kind::Quantized, "ffn_up.weight", layout.intermediateSize, hidden);
-  add(Kind::Quantized, "ffn_down.weight", hidden, layout.intermediateSize);
+  add(matrix, "ffn_gate.weight", layout.intermediateSize, hidden);
+  add(matrix, "ffn_up.weight", layout.intermediateSize, hidden);
+  add(matrix, "ffn_down.weight", hidden, layout.intermediateSize);
   add(Kind::Norm, "post_ffw_norm.weight", hidden);
   return sections;
 }

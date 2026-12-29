@@ -335,10 +335,10 @@ private:
 
 // One tensor of an image: FloatTensor and SmallProjection run unquantized, the latter padded to a whole tile; Ones are
 // the weights of a norm without weights; Values load as F32, ExactBfloat16 as BF16, which must hold them; `gathered`
-// takes rows of other tensors instead.
+// takes rows of other tensors instead. Elsewhere names a tensor of the file that the image leaves out.
 struct Section final {
   enum class Kind : uint8_t {
-    Norm, Values, ExactBfloat16, Quantized, FloatTensor, SmallProjection, Router, RoutedExperts, Ones
+    Norm, Values, ExactBfloat16, Quantized, FloatTensor, SmallProjection, Router, RoutedExperts, Ones, Elsewhere
   };
   // Of values, column window `window` of `windows` equal ones.
   struct Rows final {

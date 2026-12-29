@@ -135,8 +135,9 @@ public:
   }
 
   // Signals once all earlier work has completed.
-  void signal(SharedEvent event, uint64_t value) {
+  void signal(SharedEvent event, uint64_t value, bool submits = true) {
     step(std::move(event), value, EventStep::Kind::Signal);
+    events_.back().submits = submits;
   }
   void wait(SharedEvent event, uint64_t value) {
     step(std::move(event), value, EventStep::Kind::Wait);

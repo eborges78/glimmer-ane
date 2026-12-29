@@ -22,10 +22,10 @@ MuseGlimmerWeights loadTargetWeights(metal::MetalBackend &backend, MuseGlimmerLa
           layer.mixer = readQwenAttention(file, format, layout);
           // In bf16 the matrix and prefill tiles reduce K in different orders, which INT8 KV magnifies when a lane
           // joins a wider decode. The int8 tiles, whose products are exact, differ in fewer values and follow the rows.
-          auto &qkv = layer.mixer.inputProjection;
-          qkv.keepDecodeMatrix = std::ranges::any_of(qkv.blocks().segments, [](const auto &segment) {
-            return segment.formatId == GGUF_FMT_Q4K;
-          });
+          if (auto &qkv = layer.mixer.inputProjection; qkv.outputSize)
+            qkv.keepDecodeMatrix = std::ranges::any_of(qkv.blocks().segments, [](const auto &segment) {
+              return segment.formatId == GGUF_FMT_Q4K;
+            });
           layer.attentionPostNorm = format.norm(file, hidden, "attention-post-norm", layout.postNormEpsilon);
           layer.ffnNorm = format.norm(file, hidden, "ffn-norm");
           layer.ffn = readDenseFfn(file, format, layout);

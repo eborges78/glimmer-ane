@@ -423,6 +423,11 @@ public:
                                               : Conversion::DequantizeToFloat32);
   }
 
+  // A tensor whose weights are held elsewhere: the file must still name it.
+  void elsewhere(const std::string &name) {
+    static_cast<void>(find(name, projectionType));
+  }
+
   void storedTable(const std::string &name, uint64_t columns) {
     const GgufTensor *tensor = find(name, quantizedType);
     if (!tensor) return;
@@ -591,6 +596,7 @@ void addSection(Builder &b, const QwenTargetDimensions &g, const Section &sectio
   switch (section.kind) {
   case Section::Kind::Norm: return b.floatNorm(section.name, section.rows, section.factor, section.order);
   case Section::Kind::Ones: return b.ones(section.rows);
+  case Section::Kind::Elsewhere: return b.elsewhere(section.name);
   case Section::Kind::Values:
     return section.gathered.empty() ? b.floatValues(section.name, section.rows)
                                     : b.gatheredValues(section.gathered, section.rows, ggml::kF32);

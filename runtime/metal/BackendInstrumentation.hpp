@@ -54,6 +54,8 @@ public:
   // A command in two parts is captured as one.
   static void captureCommands(MetalBackend &backend, bool enabled);
   [[nodiscard]] static std::vector<CapturedCommand> takeCapturedCommands(MetalBackend &backend);
+  // How often the backend's wakers ran.
+  [[nodiscard]] static uint64_t wakes(const MetalBackend &backend);
   // Whether a GPU spin sees the CPU end it, checked now unless decided; nothing while the GPU is too busy to tell.
   [[nodiscard]] static std::optional<bool> awakeHostStepsSpin(MetalBackend &backend);
   // The same without running a check.

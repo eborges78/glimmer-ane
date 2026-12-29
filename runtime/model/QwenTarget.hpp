@@ -28,6 +28,7 @@
 
 namespace splash::ops {
 class AneFfn;
+class NeuralLayers;
 } // namespace splash::ops
 
 namespace splash::kv {
@@ -73,6 +74,8 @@ struct QwenTargetWeightsBase {
   std::shared_ptr<SparseRowStore> streamedTable;
   // Set where the token table stays in its file: tokenEmbedding is then empty.
   std::shared_ptr<const TokenRows> tokenRows;
+  // Set where the Neural Engine holds the layers' matrices: their projections are then empty.
+  std::shared_ptr<ops::NeuralLayers> neuralLayers;
 };
 
 template <class Layout, class Layer> struct QwenTargetWeights final : QwenTargetWeightsBase {
@@ -138,7 +141,10 @@ struct QwenTargetGeometry final : QwenTargetDimensions {
   std::vector<ops::ProjectionShape> decodeProjections;
   std::vector<ops::ProjectionShape> gateUpProjections;
 
-  void include(const ops::Projection &projection) { decodeProjections.push_back(projection.shape()); }
+  // None where the Neural Engine holds the projection.
+  void include(const ops::Projection &projection) {
+    if (projection.outputSize || !neuralLayers) decodeProjections.push_back(projection.shape());
+  }
   void finish(std::span<const ops::BlockMoeWeights *const> moeBlocks, const ops::Projection &logits);
 
   // The window served with the RoPE scaling, which everything sized by the context follows.
@@ -192,12 +198,12 @@ struct QwenTargetGeometry final : QwenTargetDimensions {
       return std::ranges::adjacent_find(ids, std::ranges::greater_equal{}) == ids.end() &&
              ids.back() < draftReadableLayers() && (draftReads != DraftReads::NextMix || hyperConnected());
     };
-    const bool dense = intermediateSize && sized(gateUpProjections);
+    const bool dense = intermediateSize && (neuralLayers || sized(gateUpProjections));
     return captured() && stateLayout.layers + kvLayout.attentionLayers == layers &&
            (!stateLayout.layers || (deltaProduct.heads ? deltaProduct.valid() : gdnShape().valid())) &&
            kvLayout.kvHeads == attentionKvHeads &&
            kvLayout.headDimension == attentionHeadDimension &&
-           sized(prefillProjections) && sized(decodeProjections) &&
+           (neuralLayers || sized(prefillProjections)) && sized(decodeProjections) &&
            ((ffnKind == QwenFfnKind::Dense && dense) ||
             (ffnKind == QwenFfnKind::SparseMoe && moeBlockShape().valid() && (!leadingDenseLayers || dense)));
   }
@@ -365,6 +371,7 @@ struct QwenTargetScratchBytes final {
   uint64_t transient = 0;
 };
 
+// Empty where the Neural Engine holds them.
 struct QwenDenseFfnWeights final {
   ops::Projection gate;
   ops::Projection up;
@@ -383,7 +390,8 @@ template <class Layer> [[nodiscard]] const ops::BlockMoeWeights *qwenMoeBlock(co
   return ffnOf<ops::BlockMoeWeights>(layer);
 }
 template <class Layer> [[nodiscard]] std::optional<ops::SwiGluProjections> denseFfn(const Layer &layer) noexcept {
-  if (const QwenDenseFfnWeights *dense = ffnOf<QwenDenseFfnWeights>(layer)) return dense->projections();
+  if (const QwenDenseFfnWeights *dense = ffnOf<QwenDenseFfnWeights>(layer); dense && dense->gate.outputSize)
+    return dense->projections();
   return std::nullopt;
 }
 
@@ -500,6 +508,8 @@ protected:
     SpilledKvReads &spilled;
     // The command's one chunk, and whether each chunk keeps its branches and its table's rows.
     bool alone = false, ownScratch = false;
+    // Its place among the command's chunks.
+    uint32_t place = 0;
     // In sequence order; the page tables have one lane table per page of a block.
     std::array<kv::ChunkedPrefillParams, ExecutionLimits::maximumBatchWidth> chunks{};
     std::vector<ops::LaneTable> pageTables{};
@@ -561,6 +571,7 @@ protected:
     for (const QwenTargetPrefillChunk &chunk : chunks)
       steps.push_back(Step{prefillStep(graph, chunk, kv, spilled, split)});
     for (Step &step : steps) {
+      step.place = static_cast<uint32_t>(&step - steps.data());
       step.alone = steps.size() == 1;
       step.ownScratch = step.alone || geometry_.joinsExperts();
     }
@@ -696,6 +707,10 @@ protected:
   // The states a prompt sequence caches of its recurrent layer `layer`, inside its rows and at their end.
   [[nodiscard]] static std::vector<ops::GdnPrefillCapture> recurrentCaptures(const QwenTargetPrefillSequence &sequence,
                                                                              uint32_t layer);
+  // What of it runs between its projections: stores the K/V of the packed rows and attends, into
+  // buffers.attentionHidden or, laid out as `input`, into the scratch.
+  ops::PreparedInput addPrefillAttention(PrefillStep &step, const QwenAttentionWeights &mixer, ops::LinearInput input,
+                                         std::span<const ops::AttentionBlocks> blocks = {}) const;
   // The FFNs of a layer whose residual is one row of hiddenSize values: output = residual + FFN(norm(residual)).
   void addPrefillDenseFfn(PrefillStep &step, uint32_t index, const ops::NormWeights &norm,
                           ops::SwiGluProjections ffn, metal::MetalBuffer residual, metal::MetalBuffer output) const;

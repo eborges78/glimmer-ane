@@ -4,6 +4,7 @@
 #include "TestBuffers.hpp"
 #include "TestChecks.hpp"
 #include "ane/Handoff.hpp"
+#include "metal/BackendInstrumentation.hpp"
 #include "metal/MetalBackend.hpp"
 
 #import <Metal/Metal.h>
@@ -201,7 +202,8 @@ struct Layers {
     scratch = backend.view(markers, 4 * (1 + kLayers), 4);
   }
   // The milliseconds the command took once committed.
-  double run(MetalBackend &backend, ane::Handoff &handoff, const ane::Handoff::Start &start) {
+  double run(MetalBackend &backend, ane::Handoff &handoff, const ane::Handoff::Start &start,
+             AwakeClock::duration expected = {}) {
     std::vector<ComputeDispatch> dispatches;
     std::vector<EventStep> events;
     for (uint32_t layer = 0; layer < kLayers; ++layer) {
@@ -211,7 +213,7 @@ struct Layers {
       dispatches.push_back(addition(scratch, kOne, kOne));
       events.push_back({dispatches.size(), handoff.event(), done, EventStep::Kind::Wait});
       dispatches.push_back(addition(words[layer], kOne, kOne));
-      handoff.queue(ready, done, start);
+      handoff.queue(ready, done, start, 0, 0, expected);
     }
     const auto committed = AwakeClock::now();
     static_cast<void>(backend.submitCommandAsync(Command{dispatches, events}).wait());
@@ -293,6 +295,35 @@ void times(MetalBackend &backend) {
   const std::optional<ane::Handoff::Ran> both = lanes.finish();
   require(both && both->total <= AwakeClock::now() - start, "finish() counted a job's wait behind the other lane's");
   std::cout << "PASS finish() reports the agent's time over a command's jobs\n";
+}
+
+// The GPU is woken once a job expected to run as long as it does, and never for one expected to run too short for it. A
+// wake due after the job, even once the handoff is gone, leaves the command as it is.
+void wakes(MetalBackend &backend) {
+  using std::chrono::microseconds;
+  constexpr std::chrono::milliseconds kPace(3);
+  const MetalBuffer markers = zeroed(backend);
+  for (const microseconds expected : {microseconds(500), microseconds(kPace), microseconds(10 * kPace)}) {
+    const uint64_t before = metal::BackendInstrumentation::wakes(backend);
+    std::memset(markers.contents(), 0, markers.sizeBytes());
+    Agent agent(Behaviour::Succeed, kLayers, markers, kPace);
+    Layers layers(backend, markers);
+    {
+      ane::Handoff handoff(backend, kBound);
+      const double command = layers.run(backend, handoff, agent.start(), expected);
+      require(handoff.finish() && agent.ordered(kLayers) && command < milliseconds(kBound + kSlack),
+              "a command of jobs expected to run " + std::to_string(expected.count()) + " us took " +
+                  std::to_string(command) + " ms or passed a wait before its ready");
+    }
+    std::this_thread::sleep_for(12 * kPace);
+    const uint64_t woken = metal::BackendInstrumentation::wakes(backend) - before;
+    require(backend.healthy(), "waking the GPU left the backend unhealthy");
+    // The timer of a busy Mac may miss a job.
+    require(expected < kPace ? !woken : expected > kPace ? woken <= 1 : woken > kLayers / 2 && woken <= kLayers,
+            "jobs expected to run " + std::to_string(expected.count()) + " us woke the GPU " + std::to_string(woken) +
+                " times");
+  }
+  std::cout << "PASS the GPU wakes before the end of its jobs\n";
 }
 
 // cancel() and the destructor wait at most a bound, and a report after the handoff is gone does nothing.
@@ -390,6 +421,7 @@ int main(int argc, const char *argv[]) {
         std::cout << "PASS " << name(behaviour) << " at jobs 0, 3 and 7 of 8\n";
       }
       times(backend);
+      wakes(backend);
       cancels(backend);
     } catch (const std::exception &error) {
       std::cout << "FAIL " << error.what() << '\n';

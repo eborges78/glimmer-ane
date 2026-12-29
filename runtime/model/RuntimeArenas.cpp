@@ -27,7 +27,7 @@ std::array<uint64_t, targetTensorCount> targetTensorBytes(const QwenTargetGeomet
   put(TargetTensor::GdnBeta, recurrent.beta);
   put(TargetTensor::Recurrent, recurrent.outputs);
   put(TargetTensor::GdnHidden, recurrent.hidden);
-  put(TargetTensor::Intermediate, bytesFor<uint16_t>(rows * target.intermediateSize));
+  put(TargetTensor::Intermediate, bytesFor<uint16_t>(rows * (target.neuralLayers ? 0 : target.intermediateSize)));
   put(TargetTensor::FullPacked, bytesFor<uint16_t>(rows * target.packedFullWidth));
   put(TargetTensor::FullQueries,
       bytesFor<uint16_t>(uint64_t{target.attentionQueryHeads} * stagedRows * target.attentionHeadDimension));
@@ -114,7 +114,7 @@ std::array<uint64_t, prefillTensorCount> prefillTensorBytes(const RuntimeGeometr
   put(PrefillTensor::Captured,
       bytesFor<uint16_t>(uint64_t{rows} *
                          geometry.target.capturedHiddenSize()));
-  if (!geometry.target.gateUpProjections.empty())
+  if (!geometry.target.gateUpProjections.empty() && !geometry.target.neuralLayers)
     put(PrefillTensor::GateIntermediate, bytesFor<uint16_t>(uint64_t{rows} * geometry.target.intermediateSize));
   // Three rotary axes per row; text rows repeat one value.
   put(PrefillTensor::TargetPositions,

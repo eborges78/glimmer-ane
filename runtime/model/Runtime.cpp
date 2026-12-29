@@ -24,6 +24,7 @@
 #include "ops/AneFfn.hpp"
 #include "ops/BlockIndexer.hpp"
 #include "ops/Linear.hpp"
+#include "ops/NeuralLayers.hpp"
 #include "ops/PagedAttention.hpp"
 #include "ops/PagedKv.hpp"
 #include "ops/RoPE.hpp"
@@ -302,7 +303,7 @@ struct Runtime::Impl {
     uint32_t lookupLength = 0;
     std::vector<uint32_t> lookupChain;
     // Chances of the anchor's children in its latest draft tree, best first. `joined` are those on the lookup
-    // chain's path; they count only in a cycle without a host chain.
+    // chain's path and those of a copy; they count only in a cycle without a host chain.
     struct Chances final {
       std::vector<float> draft;
       std::vector<float> joined;
@@ -451,6 +452,8 @@ struct Runtime::Impl {
   // How often lookup chains are accepted, taught by every unconstrained request under --verify-rows auto.
   LookupAcceptance lookupAcceptance;
   ops::AneFfn *aneFfn;
+  // The target's, null unless the Neural Engine holds its layers.
+  ops::NeuralLayers *neuralLayers;
   // The readers of spilled K/V; null when the target's K/V does not spill.
   KvBlockCache *blockCache;
   KvHistoryStream *historyStream;
@@ -615,8 +618,8 @@ struct Runtime::Impl {
                    withoutLora(targetModel->vocabularyProjection()).leadingBits(),
                    geometry.target.draftVocabulary, geometry.target.draftLogitFinish(), geometry.target.stopTokens,
                    geometry.target.narrowDraftVocabulary),
-        aneFfn(value.aneFfn), blockCache(value.blockCache), historyStream(value.historyStream),
-        limits(limitsWith(aneFfn)) {
+        aneFfn(value.aneFfn), neuralLayers(value.model.neuralLayers()), blockCache(value.blockCache),
+        historyStream(value.historyStream), limits(limitsWith(aneFfn)) {
     if (states.layout() != model.stateLayout(states.layout().target.format, states.layout().target.cachedCodes) ||
         kvPages.layout() != model.targetKvLayout(kvPages.layout().format) || !blockCache != !historyStream) {
       throw std::invalid_argument(
@@ -1652,11 +1655,13 @@ struct Runtime::Impl {
   std::vector<PrefillChunk> preparePrefill(std::span<const ModelBatchItem> items, std::span<Request *> entries,
                                            bool begins) {
     std::vector<PrefillChunk> chunks(1);
-    // A chunk may end only after whole attention tiles of a lane that runs past it. Under the ANE split the first
-    // chunk instead ends at the split's first step, wherever that cuts a lane.
+    // A chunk may end only after whole attention tiles of a lane that runs past it. Where the ANE runs the layers or a
+    // share of their FFNs, the first chunk instead ends at its first step, wherever that cuts a lane.
     uint32_t rows = 0;
     for (const ModelBatchItem &item : items) rows += item.tokenCount;
-    uint32_t room = aneFfn ? aneFfn->firstStepRows(rows) : kPrefillRows;
+    uint32_t room = aneFfn         ? aneFfn->firstStepRows(rows)
+                    : neuralLayers ? neuralLayers->firstPartRows(rows)
+                                   : kPrefillRows;
     for (uint32_t lane = 0; lane < items.size(); ++lane) {
       const ModelBatchItem &item = items[lane];
       Request &entry = prefillLane(item);
@@ -1673,7 +1678,7 @@ struct Runtime::Impl {
           room = kPrefillRows;
         }
         const uint32_t left = item.tokenCount - offset;
-        const uint32_t partRows = aneFfn ? std::min(room, left) : chunkPartRows(room, left);
+        const uint32_t partRows = aneFfn || neuralLayers ? std::min(room, left) : chunkPartRows(room, left);
         room = partRows < left ? 0 : room - partRows;
         if (!partRows) continue;
         PrefillChunk &chunk = chunks.back();
@@ -1768,6 +1773,10 @@ struct Runtime::Impl {
   // Creates the pipelines of a chunk after the longest history, without running it. It overwrites the chunk's
   // inputs, which every prompt writes anew. The FFN is planned on the GPU, where it runs once the ANE split stops.
   void prepareLongestPrefill(const Request &entry, uint32_t rows) {
+    if (neuralLayers) {
+      neuralLayers->begin();
+      rows = std::min(rows, neuralLayers->promptRows());
+    }
     const uint32_t context = geometry.target.contextTokens(), history = context - rows;
     const std::vector<uint32_t> tokens(context);
     const std::vector<uint32_t> pages(kv::pagesOf(context));
@@ -1976,6 +1985,7 @@ struct Runtime::Impl {
   std::vector<PrefillOutput> encodePrefillGraph(CommandGraph &graph, std::span<const ModelBatchItem> items,
                                                 std::span<Request *> entries, SpilledKvReads &reads,
                                                 QwenPrefillLayers layers) {
+    if (neuralLayers) neuralLayers->begin();
     const bool begins = !layers.first, ends = layers.end == geometry.target.layers;
     const std::vector<PrefillChunk> chunks = preparePrefill(items, entries, begins);
     const uint32_t lanes = static_cast<uint32_t>(items.size());
@@ -2639,6 +2649,7 @@ struct Runtime::Impl {
     if (entries.empty() || entries.size() > kLaneCount || entries.size() != items.size() ||
         step.lanes != entries.size())
       throw std::invalid_argument("invalid target decode step");
+    if (neuralLayers) neuralLayers->begin();
     const uint32_t lanes = step.lanes;
     const TargetArena &target = decodeArena->target();
     QwenTargetPrefillBuffers buffers = targetBuffers(target, 0);
@@ -2911,6 +2922,7 @@ struct Runtime::Impl {
       CommandTiming timing, SpilledKvReads &reads, const ops::StepRows &step,
       std::optional<AwakeClock::time_point> planned, bool constrained) {
     reads.end();
+    if (neuralLayers) neuralLayers->finish();
     for (const KvReadFailure &failure : reads.failures())
       lanes[failure.lane].request->unreadableBlocks.push_back(failure.block);
     for (uint32_t lane = 0; lane < items.size(); ++lane) {
@@ -3469,6 +3481,7 @@ Runtime::prefillAsync(const BatchPlan &plan,
   Impl *impl = impl_.get();
   auto finish = [impl, entries, outputs, reads, layers, ends,
                  items = std::move(copiedItems)](CommandTiming &timing) mutable {
+    if (impl->neuralLayers) impl->neuralLayers->finish();
     // The GPU runs a chunk whose Neural Engine work failed again, alone. That is safe only because nothing of the
     // chunk is committed above: the rerun must find state, lengths and image rows as the first run did.
     if (impl->aneFfn && !impl->aneFfn->finish(timing)) {
@@ -3624,6 +3637,12 @@ Runtime::prefillAsync(const BatchPlan &plan,
     impl->counters.totalPrefillGpuSeconds += timing.gpuSeconds;
     return results;
   };
+  const auto submit = [&] {
+    if (impl->aneFfn) return impl->aneFfn->commit(graph, completion);
+    CommandTicket command = impl->backend.submitCommandAsync(graph.command(), completion);
+    if (impl->neuralLayers) impl->neuralLayers->start();
+    return command;
+  };
   std::array<PrefillLane, kLaneCount> lanes{};
   for (uint32_t lane = 0; lane < items.size(); ++lane)
     lanes[lane] = {static_cast<uint32_t>(items[lane].logicalPosition), items[lane].tokenCount};
@@ -3631,9 +3650,7 @@ Runtime::prefillAsync(const BatchPlan &plan,
                                      plan.passes - plan.pass),
                   impl_->model.expertStore(), reads);
   auto ticket = std::make_unique<DeferredMetalTicket>(
-      impl->aneFfn ? impl->aneFfn->commit(graph, completion)
-                   : impl->backend.submitCommandAsync(graph.command(), completion),
-      std::move(finish), std::move(count));
+      submit(), std::move(finish), std::move(count));
   for (uint32_t lane = 0; lane < items.size(); ++lane)
     Impl::followPrompt(*entries[lane], items[lane].logicalPosition + items[lane].tokenCount);
   return ticket;
@@ -3830,6 +3847,7 @@ Runtime::decodeAsync(const BatchPlan &plan,
       impl_->backend.submitCommandPartsAsync(draft.command(), targetPart, std::move(completion),
                                              ahead ? tailPart : nullptr, layers == Impl::DraftLayers::RanAhead,
                                              std::move(draftEnded));
+  if (impl_->neuralLayers) impl_->neuralLayers->start();
   if (const uint64_t follows = impl_->backend.tailFollows()) {
     Impl::DraftAhead next{.follows = follows};
     for (const Impl::Request *entry : entries)
@@ -4556,6 +4574,7 @@ ModelTelemetry Runtime::telemetry() const noexcept {
 }
 
 std::vector<ops::SwiGluProjections> aneFfnLayers(const LoadedModel &model) {
+  if (std::visit([](const auto &layout) { return layout.neuralLayers; }, model.descriptor.target)) return {};
   return std::visit(
       [](const auto &weights) {
         std::vector<ops::SwiGluProjections> layers;

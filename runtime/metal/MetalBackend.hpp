@@ -188,6 +188,8 @@ struct EventStep {
   // what the work reads; the work after the step must use what they write, as nothing else orders it after them.
   size_t beside = 0;
   std::vector<MetalBuffer> writes{};
+  // Whether a Signal ends its command buffer, so that the GPU starts the work before it while later work is encoded.
+  bool submits = true;
 };
 
 // In submission order; events by their `before`.
@@ -264,7 +266,8 @@ static_assert(kCommandTimeoutSeconds > 0.0 && kResidencyKeepAliveSeconds > 0.0);
 // up pipelines; checkHealth, healthy, unhealthyReason, memoryStats and commandInFlight may run on any thread.
 class MetalBackend final {
 public:
-  // What the queue holds. A command takes one, one more for each signal and Hold, and one to three for each host step.
+  // What the queue holds. A command takes one, one more for each signal that submits and each Hold, and one to three
+  // for each host step.
   static constexpr uint32_t kMaximumCommandBuffers = 512;
   // Buffers stay wired for the keep-alive after the last command; infinite: for the backend's life.
   explicit MetalBackend(std::string metallibPath,
@@ -306,6 +309,9 @@ public:
                                  uint64_t lengthBytes) const;
   // Starts at 0; its callbacks run on this backend's event queue.
   [[nodiscard]] SharedEvent newSharedEvent();
+  // Wakes a GPU that went idle, with a command of a few bytes on a queue of its own: the GPU takes some 0.25 ms longer
+  // to go on from an event's wait once it sleeps. Any thread may call it, also once the backend is gone.
+  [[nodiscard]] std::function<void()> newWaker();
 
   // Only while no command is in flight. A restore changes the views' GPU address and leaves the contents undefined.
   void releaseMemory(const MetalBuffer &buffer);

@@ -307,7 +307,7 @@ $T/inkling-vision-metal: dev/tests/engine/inkling_vision_metal_test.mm $(LIB)
 $T/muse-glimmer-vision-metal: dev/tests/engine/muse_glimmer_vision_metal_test.mm $(LIB)
 $T/pixtral-vision-metal: dev/tests/engine/pixtral_vision_metal_test.mm $(LIB)
 $T/metal-backend: dev/tests/engine/metal_backend_test.mm $(ENGINE_INSTRUMENTED_METAL_OBJECT)
-$T/handoff: dev/tests/engine/handoff_test.mm
+$T/handoff: dev/tests/engine/handoff_test.mm $(ENGINE_INSTRUMENTED_METAL_OBJECT)
 $T/pressure-serving: dev/tests/engine/pressure_serving_test.mm dev/tests/engine/ProtocolPeer.cpp $(LIB)
 
 # Benchmarks, profiles, the tests of a real model and tools.

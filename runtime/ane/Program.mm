@@ -389,12 +389,11 @@ std::vector<uint8_t> constantBlob(std::span<const _Float16> values) {
   return blob;
 }
 
-// `inputs` and `output` are symbol indices among all procedures', which a request takes.
+// The symbols are indices among all procedures', which a request takes.
 struct Procedure final {
   std::string function;
-  std::vector<std::string> inputs;
-  std::vector<uint32_t> inputSymbols;
-  uint32_t outputSymbol = 0;
+  std::vector<std::string> inputs, outputs;
+  std::vector<uint32_t> inputSymbols, outputSymbols;
 
   bool operator==(const Procedure &) const = default;
 };
@@ -476,12 +475,27 @@ std::vector<Procedure> Program::Impl::describe() {
     if (![attributes isKindOfClass:NSDictionary.class]) throw undescribed();
     NSDictionary *description = attributes[@"ANEFModelDescription"];
     if (![description isKindOfClass:NSDictionary.class]) throw undescribed();
-    NSArray *symbols = description[@"kANEFModelInputSymbolsArrayKey"];
+    NSArray *inputNames = description[@"kANEFModelInputSymbolsArrayKey"];
+    NSArray *outputNames = description[@"kANEFModelOutputSymbolsArrayKey"];
     NSDictionary *functions = description[@"kANEFModelProcedureNameToIDMapKey"];
     NSArray *entries = description[@"ANEFModelProcedures"];
-    if (![symbols isKindOfClass:NSArray.class] || ![functions isKindOfClass:NSDictionary.class] ||
-        ![entries isKindOfClass:NSArray.class] || entries.count != functions.count)
+    if (![inputNames isKindOfClass:NSArray.class] || ![outputNames isKindOfClass:NSArray.class] ||
+        ![functions isKindOfClass:NSDictionary.class] || ![entries isKindOfClass:NSArray.class] ||
+        entries.count != functions.count)
       throw undescribed();
+    const auto read = [&](NSArray *indices, NSArray *names, std::vector<uint32_t> &symbols,
+                          std::vector<std::string> &named) {
+      if (![indices isKindOfClass:NSArray.class]) throw undescribed();
+      for (NSNumber *symbol in indices) {
+        if (![symbol isKindOfClass:NSNumber.class]) throw undescribed();
+        if (symbol.unsignedIntegerValue >= names.count) throw std::runtime_error("ANE program names an unknown symbol");
+        NSString *name = names[symbol.unsignedIntegerValue];
+        if (![name isKindOfClass:NSString.class]) throw undescribed();
+        symbols.push_back(symbol.unsignedIntValue);
+        // An output's ends in @output.
+        named.emplace_back([name componentsSeparatedByString:@"@"][0].UTF8String);
+      }
+    };
     std::vector<Procedure> result(entries.count);
     for (NSString *function in functions) {
       NSNumber *index = functions[function];
@@ -493,26 +507,12 @@ std::vector<Procedure> Program::Impl::describe() {
     for (NSDictionary *entry in entries) {
       if (![entry isKindOfClass:NSDictionary.class]) throw undescribed();
       NSNumber *index = entry[@"ANEFModelProcedureID"];
-      NSArray *outputs = entry[@"ANEFModelOutputSymbolIndexArray"];
-      NSArray *inputs = entry[@"ANEFModelInputSymbolIndexArray"];
-      if (![index isKindOfClass:NSNumber.class] || ![outputs isKindOfClass:NSArray.class] ||
-          ![inputs isKindOfClass:NSArray.class])
-        throw undescribed();
-      if (index.unsignedIntegerValue >= entries.count || outputs.count != 1)
-        throw std::runtime_error("ANE program has a procedure of other than one output");
-      NSNumber *output = outputs[0];
-      if (![output isKindOfClass:NSNumber.class]) throw undescribed();
+      if (![index isKindOfClass:NSNumber.class]) throw undescribed();
+      if (index.unsignedIntegerValue >= entries.count)
+        throw std::runtime_error("ANE program describes an unknown procedure");
       Procedure &procedure = result[index.unsignedIntegerValue];
-      procedure.outputSymbol = output.unsignedIntValue;
-      for (NSNumber *symbol in inputs) {
-        if (![symbol isKindOfClass:NSNumber.class]) throw undescribed();
-        if (symbol.unsignedIntegerValue >= symbols.count)
-          throw std::runtime_error("ANE program names an unknown input");
-        NSString *input = symbols[symbol.unsignedIntegerValue];
-        if (![input isKindOfClass:NSString.class]) throw undescribed();
-        procedure.inputSymbols.push_back(symbol.unsignedIntValue);
-        procedure.inputs.emplace_back(input.UTF8String);
-      }
+      read(entry[@"ANEFModelInputSymbolIndexArray"], inputNames, procedure.inputSymbols, procedure.inputs);
+      read(entry[@"ANEFModelOutputSymbolIndexArray"], outputNames, procedure.outputSymbols, procedure.outputs);
     }
     return result;
   });
@@ -534,9 +534,8 @@ void Program::Impl::release() noexcept {
   }
 }
 
-Program::Program(std::string_view mil, std::span<const uint8_t> weights, Limits limits,
-                 const std::filesystem::path &cache)
-    // The last owner deletes the state on the service's queue, where a model still loaded is unloaded.
+// The last owner deletes the state on the service's queue, where a model still loaded is unloaded.
+Program::Program(Limits limits)
     : impl_(new Impl(api()),
             [](Impl *impl) {
               dispatch_async(impl->api.queue, ^{
@@ -550,24 +549,43 @@ Program::Program(std::string_view mil, std::span<const uint8_t> weights, Limits 
   impl_->faults = takeArmed();
   if (!impl_->faults.changedMethod.empty()) check(changed(impl_->faults.changedMethod));
 #endif
+}
+
+Program::Program(std::string_view mil, std::span<const uint8_t> weights, Limits limits,
+                 const std::filesystem::path &cache)
+    : Program(std::move(limits)) {
   // The source's hash names its directory and the service's key.
   const std::string key = hex(fnv1a(weights, fnv1a(bytesOf(mil))));
   const std::filesystem::path directory = cache / key;
   std::filesystem::create_directories(directory);
   for (const auto &[name, bytes] : {std::pair{"model.mil", bytesOf(mil)}, std::pair{"weights.bin", weights}})
     if (!holds(directory / name, bytes)) writeWhole(directory / name, bytes);
+  open(directory, key);
+}
 
-  runOnQueue(impl_->api, limits_, [impl = impl_, directory, key] {
-    impl->model = impl->guarded("model creation", [&] {
-      return [impl->api.model modelAtURL:[NSURL fileURLWithPath:@(directory.c_str()) isDirectory:YES]
-                                     key:@(key.c_str())];
+Program::Program(const std::filesystem::path &directory, const std::string &key, Limits limits)
+    : Program(std::move(limits)) {
+  open(directory, key);
+}
+
+void Program::open(const std::filesystem::path &directory, const std::string &key) {
+  try {
+    runOnQueue(impl_->api, limits_, [impl = impl_, directory, key] {
+      impl->model = impl->guarded("model creation", [&] {
+        return [impl->api.model modelAtURL:[NSURL fileURLWithPath:@(directory.c_str()) isDirectory:YES]
+                                       key:@(key.c_str())];
+      });
+      if (!impl->model) fail("model creation", nil);
+      const bool compiled = impl->compiled();
+      if (!compiled) impl->compile();
+      impl->load(compiled);
+      impl->procedures = impl->describe();
     });
-    if (!impl->model) fail("model creation", nil);
-    const bool compiled = impl->compiled();
-    if (!compiled) impl->compile();
-    impl->load(compiled);
-    impl->procedures = impl->describe();
-  });
+  } catch (...) {
+    // The destructor, which runs next, does not wait for the service a second time.
+    limits_.limit = {};
+    throw;
+  }
 }
 
 Program::~Program() {
@@ -588,13 +606,19 @@ const std::vector<std::string> &Program::inputs(uint32_t procedure) const {
   return impl_->procedures.at(procedure).inputs;
 }
 
-Program::Binding Program::bind(uint32_t procedure, std::span<const Surface> inputs, const Surface &output) const {
+const std::vector<std::string> &Program::outputs(uint32_t procedure) const {
+  return impl_->procedures.at(procedure).outputs;
+}
+
+Program::Binding Program::bind(uint32_t procedure, std::span<const Surface> inputs,
+                               std::span<const Surface> outputs) const {
 #ifdef SPLASH_ANE_INSTRUMENTATION
   const auto &[bound, instead] = impl_->faults.swappedBinding;
   if (!bound.empty() && impl_->procedures.at(procedure).function == bound) procedure = Program::procedure(instead);
 #endif
   const Procedure &called = impl_->procedures.at(procedure);
   if (inputs.size() != called.inputs.size()) throw std::invalid_argument("ANE program input count mismatch");
+  if (outputs.size() != called.outputs.size()) throw std::invalid_argument("ANE program output count mismatch");
   auto state = std::make_shared<Binding::State>();
   state->program = impl_;
   @autoreleasepool {
@@ -607,23 +631,26 @@ Program::Binding Program::bind(uint32_t procedure, std::span<const Surface> inpu
         return result;
       });
     };
-    NSMutableArray *objects = [NSMutableArray arrayWithCapacity:inputs.size()];
-    NSMutableArray *indices = [NSMutableArray arrayWithCapacity:inputs.size()];
-    for (size_t index = 0; index < inputs.size(); ++index) {
-      [objects addObject:object(inputs[index])];
-      [indices addObject:@(called.inputSymbols[index])];
-    }
-    state->inputs = [objects copy];
-    state->inputIndices = [indices copy];
-    state->outputs = @[ object(output) ];
-    state->outputIndices = @[ @(called.outputSymbol) ];
+    const auto take = [&](std::span<const Surface> surfaces, const std::vector<uint32_t> &symbols,
+                          __strong NSArray *&objects, __strong NSArray *&indices) {
+      NSMutableArray *taken = [NSMutableArray arrayWithCapacity:surfaces.size()];
+      NSMutableArray *named = [NSMutableArray arrayWithCapacity:surfaces.size()];
+      for (size_t index = 0; index < surfaces.size(); ++index) {
+        [taken addObject:object(surfaces[index])];
+        [named addObject:@(symbols[index])];
+      }
+      objects = [taken copy];
+      indices = [named copy];
+    };
+    take(inputs, called.inputSymbols, state->inputs, state->inputIndices);
+    take(outputs, called.outputSymbols, state->outputs, state->outputIndices);
     state->procedure = @(procedure);
   }
   return Binding(std::move(state));
 }
 
-void Program::enqueue(const Binding &binding, const metal::SharedEvent &event, uint64_t wait, uint64_t signal,
-                      std::function<void(bool)> done) {
+void Program::enqueue(const Binding &binding, const metal::SharedEvent &event, uint64_t wait,
+                      const metal::SharedEvent &raised, uint64_t signal, std::function<void(bool)> done) {
 #ifdef SPLASH_ANE_INSTRUMENTATION
   const uint64_t sequence = ++impl_->enqueues;
   if (sequence == impl_->faults.throwingEnqueue) throw std::runtime_error("ANE enqueue failed: an injected fault");
@@ -634,13 +661,13 @@ void Program::enqueue(const Binding &binding, const metal::SharedEvent &event, u
   const Binding::State &bound = *binding.state_;
   const Api &api = impl_->api;
   @autoreleasepool {
-    id native = (__bridge id)event.nativeHandle();
-    // The service shares the event by its Mach port, which an event of Metal's validation layer lacks.
-    if (![native respondsToSelector:NSSelectorFromString(@"eventPort")])
+    id waited = (__bridge id)event.nativeHandle(), signaled = (__bridge id)raised.nativeHandle();
+    // The service shares an event by its Mach port, which an event of Metal's validation layer lacks.
+    if (![waited respondsToSelector:NSSelectorFromString(@"eventPort")])
       throw std::runtime_error("the Neural Engine cannot share a Metal event the validation layer wraps");
     id events = impl_->guarded("event creation", [&] {
-      id signalEvent = [api.signalEvent signalEventWithValue:signal symbolIndex:0 eventType:0 sharedEvent:native];
-      id waitEvent = [api.waitEvent waitEventWithValue:wait sharedEvent:native eventType:0];
+      id signalEvent = [api.signalEvent signalEventWithValue:signal symbolIndex:0 eventType:0 sharedEvent:signaled];
+      id waitEvent = [api.waitEvent waitEventWithValue:wait sharedEvent:waited eventType:0];
       if (!signalEvent || !waitEvent) fail("event creation", nil);
       id result = [api.events sharedEventsWithSignalEvents:@[ signalEvent ] waitEvents:@[ waitEvent ]];
       if (!result) fail("event creation", nil);
@@ -672,10 +699,10 @@ void Program::enqueue(const Binding &binding, const metal::SharedEvent &event, u
     };
     impl_->guarded("completion handler", [&] { [request setCompletionHandler:report]; });
 #ifdef SPLASH_ANE_INSTRUMENTATION
-    const auto poison = [event, wait, signal, output = bound.surfaces.back(), report] {
-      event.notify(wait, [event, signal, output, report] {
+    const auto poison = [event, wait, raised, signal, output = bound.surfaces.back(), report] {
+      event.notify(wait, [raised, signal, output, report] {
         *static_cast<uint16_t *>(IOSurfaceGetBaseAddress(static_cast<IOSurfaceRef>(output.get()))) = 0x7c00;
-        event.signal(signal);
+        raised.signal(signal);
         report(YES, nil);
       });
     };

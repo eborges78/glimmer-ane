@@ -591,8 +591,8 @@ struct ExecutionLimits final {
   // Pages of the startup runway, in whole extents. Each lane's measured decode steps must fit in its share.
   [[nodiscard]] static constexpr uint32_t runwayPages(uint32_t extentPages, uint32_t lanes,
                                                       uint32_t blockPages) noexcept {
-    const uint32_t pages =
-        warmupKvPages * (lanes > defaultLanes ? lanes : defaultLanes) / defaultLanes * blockPages;
+    const uint32_t pages = warmupKvPages * (targetVerifyRows / 16) * (lanes > defaultLanes ? lanes : defaultLanes) /
+                           defaultLanes * blockPages;
     return (pages + extentPages - 1) / extentPages * extentPages;
   }
   static constexpr uint32_t maximumStepRows = SPLASH_MAXIMUM_STEP_ROWS;

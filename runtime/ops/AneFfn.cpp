@@ -854,7 +854,8 @@ void AneFfn::queue(const Job &job) {
   const ane::Program::Binding &binding = share().evaluations.at(job.evaluation).bindings.at(job.set).at(job.step);
   handoff_.queue(
       job.ready, job.done,
-      [&](const metal::SharedEvent &event, uint64_t wait, uint64_t signal, ane::Handoff::Report report) {
+      // It may start only once an earlier evaluation reported.
+      [this, &binding](const metal::SharedEvent &event, uint64_t wait, uint64_t signal, ane::Handoff::Report report) {
         program_->enqueue(binding, event, wait, signal, std::move(report));
       },
       job.step);

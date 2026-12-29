@@ -104,6 +104,8 @@ struct QwenTargetDimensions {
   // Without a post norm. False holds the residual stream in fp32 (residualElement).
   bool ffnEndsOnResidual = true;
   uint32_t intermediateSize = 0;
+  // Whether the Neural Engine alone holds the layers' matrices (ops::NeuralLayers): they load into no image.
+  bool neuralLayers = false;
   // The shared expert is sharedExpertSlices routed experts wide, zero for none. expertSelectionBias
   // ranks by score plus bias. Softcaps are c tanh(x / c), zero for none.
   uint32_t experts = 0;

@@ -1044,6 +1044,88 @@ alone and injects each fault of an evaluation; `handoff` and
 The ANE cannot share Metal's shared events under the validation layer, so the
 parts of `ane-ffn` that evaluate run without it.
 
+## A target on the Neural Engine
+
+The Neural Engine can hold the layers of a Muse Glimmer GGUF whole
+(`runtime/ops/NeuralLayers.cpp`): every matrix of them is a constant of its
+programs, prompts and decode steps alike run there, and the GPU keeps no copy.
+Of the target the GPU keeps the embedding, the norms of queries and keys, the
+K/V, the attention of the layers without a window, the final norm and the
+heads; it also runs the draft. On a 12-core M6 with 32 GB a decode cycle of 16
+rows takes 101 ms instead of the GPU's 90. Ten minutes of coding prompts without
+a break decode 56 tokens/s instead of 61, at 30 W, the whole Mac's, instead of
+51, and its fan at 3,000 rpm instead of 6,600. A cycle of 32 rows takes 110 ms,
+so build with `VERIFY_ROWS=32`: the tokens it may add outweigh that in most
+cycles. Both read the weights at what the memory gives, so other work that reads
+it slows them alike: 30 GB/s of it, by 15%.
+
+A model root asks for it by a `neural-layers/` directory, which
+`dev/tools/neural_layers.py` writes: a directory a program, each its MIL and
+weights, and a manifest. The programs take the place of the target's matrices,
+so a LoRA adapter is refused with them. Nothing falls back on the GPU, which has
+no weights to run a layer with: a failed evaluation fails its command and every
+later one.
+
+### What the programs compute
+
+Each matrix is a table of 64 pairs of 8-bit values, an index for the weights
+two neighbouring rows have in a column (3 bits a weight) and a scale a row;
+keys' and values' take 6 bits a weight. Their inputs are 8 bits too, which the
+Neural Engine multiplies twice as fast as fp16: a slice of 64 prompt rows takes
+1.9 ms a layer instead of 3.1. Four properties of it decided their form.
+
+- It keeps two copies of a matrix's weights unless every function that reads
+  them multiplies in the same types, joins the outputs from halves and takes at
+  most 64 rows. A program's functions (a prompt's slice of 64 rows, its tail of
+  16, and decode steps of 16 and 32) then share one, 9.3 GB in all.
+- An 8-bit input is a row over its largest value. A few channels of the
+  residual stream are tens of times larger than the rest, which would leave the
+  others few steps: those are repeated, each copy with its share of the value.
+- Its sigmoid and SiLU are some 10 dB less precise than `1 + tanh(x / 2)`, which
+  the programs use in their place, and it takes values below 2^-14 for zero, so
+  that norms square values scaled to the calibration's largest.
+- An evaluation costs 0.2 to 2 ms to hand over, so a decode step runs in
+  segments of one evaluation each: a program starts from the heads of a layer
+  without a window, runs the three or four sliding layers after it, attention
+  included, and ends with the projections of the next such layer.
+
+### A command
+
+The residual stream stays on the Neural Engine, in two surfaces the layers
+alternate between. For a layer it attends for, the GPU waits for `projections`
+(queries, gates, keys and values), stores the K/V, attends and returns the
+gated heads. A prompt's rows go in slices, layer by layer, in two halves whose
+attention and evaluations overlap (`NeuralLayers::firstPartRows`), as do the
+lanes of a decode step of several. A step of one lane runs in segments
+(`NeuralLayers::enterSegments`): the sliding layers attend over `window`, the
+keys and values of the last 2,048 positions, which the GPU keeps up to date
+from the pages while the segment before runs, and return those of their rows,
+which the GPU stores in the pages.
+
+Metal's shared events order the two (`ane::Handoff`): the GPU raises a value an
+evaluation waits for, and waits for the one the evaluation raises. An idle GPU
+takes 0.25 ms longer to go on from a wait, so for each segment of a step a timer
+wakes it, with an empty command, 0.6 ms before the segment would end by the last
+step's time (`metal::MetalBackend::newWaker`): 2.7 ms a cycle.
+
+The service compiles a program the first time this Mac loads it, all 14 in two
+to three minutes, and again after an update of macOS. The programs' weights are
+the Neural Engine's memory, not Metal's: the start takes them off the Mac's
+memory and `--max-memory` before it plans its own, and an idle release unloads
+them.
+
+### The conversion
+
+`neural_layers.py` reads tables, indices and scales (`--help` tells their
+layout), which a fit to the GGUF's weights leaves, and the calibration's largest
+values. On 12 texts of 1,024 tokens, code mostly, the programs' outputs lie at a
+KL divergence of 0.075 from those of the release's INT4 weights, against 0.080
+for the three-bit GGUF they come from, and pick the same token at 91.6% of the
+positions.
+
+`muse-glimmer-target` compiles a small target's programs with the shapes above
+and compares each layer, of prompts and of steps in every form, with the GPU's.
+
 ## Host steps
 
 A command can run CPU work between its GPU work. A host step

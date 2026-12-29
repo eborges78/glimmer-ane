@@ -8,6 +8,7 @@
 #include "model/SafetensorsTarget.hpp"
 #include "model/SparseRowStore.hpp"
 #include "model/VisionLoader.hpp"
+#include "ops/NeuralLayers.hpp"
 #include "StderrLine.hpp"
 
 #include <sys/sysctl.h>
@@ -134,6 +135,15 @@ static LoadedModel loadPlannedModel(metal::MetalBackend &backend,
   DraftCheckpointLoader draft(backend, images, root / "draft", result.descriptor.draft);
   result.target =
       loadTarget(backend, images, root, result.descriptor, options, vision ? vision->imagePlan().bytes : 0);
+  if (auto *glimmer = std::get_if<MuseGlimmerWeights>(&result.target); glimmer && glimmer->layout.neuralLayers) {
+    // A prompt command runs in two parts of half its rows (RuntimeGeometry::prefillChunks).
+    glimmer->neuralLayers = std::make_shared<ops::NeuralLayers>(
+        backend, root / ops::NeuralLayers::kDirectory, ExecutionLimits::prefillTokenBudget / 2,
+        ExecutionLimits::stepRows(options.lanes), options.cancelled);
+    glimmer->actualAllocatedBytes += glimmer->neuralLayers->surfaceBytes();
+    glimmer->manifestFingerprintSha256 = weightDigest(glimmer->manifestFingerprintSha256 + " neural layers " +
+                                                      glimmer->neuralLayers->manifest().identity());
+  }
   const ExpertStore *experts = result.expertStore();
   if (experts)
     std::visit([&](auto &weights) { weights.actualAllocatedBytes -= experts->stats().loanBytes; }, result.target);
@@ -147,7 +157,7 @@ static LoadedModel loadPlannedModel(metal::MetalBackend &backend,
   records.insert(records.end(), result.vision.files.begin(),
                  result.vision.files.end());
   result.manifestFingerprintSha256 = weightManifestFingerprint(records);
-  if (result.descriptor.lora)
+  if (result.descriptor.lora || result.neuralLayers())
     result.manifestFingerprintSha256 =
         weightDigest(result.manifestFingerprintSha256 + " target " + result.targetManifestFingerprint());
   return result;

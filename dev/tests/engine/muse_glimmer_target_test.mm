@@ -3,12 +3,15 @@
 
 #include "Bfloat16.hpp"
 #include "MuseGlimmerFixtures.hpp"
+#include "NeuralLayersFixture.hpp"
 #include "TargetHarness.hpp"
 #include "TestCheckpoint.hpp"
 #include "TestFiles.hpp"
+#include "ane/Program.hpp"
 #include "ane/ProgramInstrumentation.hpp"
 #include "metal/BackendInstrumentation.hpp"
 #include "ops/AneFfn.hpp"
+#include "ops/NeuralLayers.hpp"
 #include "ops/Vision.hpp"
 
 #import <Foundation/Foundation.h>
@@ -49,6 +52,7 @@ constexpr uint32_t kLayers = 8;
 constexpr std::array<uint32_t, 12> kSampledRows{0, 1, 31, 32, 1023, 1024, 2046, 2047, 2048, 2049, 2080, 3071};
 // Inside a page.
 constexpr uint32_t kSplitRow = 1500;
+constexpr uint32_t kDecodeCycles = 3;
 // The lanes' prompts are prefixes of the prompt, whose logits the reference holds.
 constexpr uint32_t kLanes = 4;
 constexpr std::array<uint32_t, kLanes> kLaneRows{1, 2, 33, 1000};
@@ -289,15 +293,15 @@ constexpr std::array<double, kLayers> kOutputBounds{0.0034, 0.0045, 0.0055, 0.00
 // Twice the most the three devices measured (KL); a residual stream held in bf16 exceeds it.
 constexpr double kLogitsBound = 0.00035;
 
-// The mean absolute difference over the mean absolute value at the sampled rows from `from` on, and those rows' count.
-std::pair<double, uint32_t> relativeError(const Run &run, uint32_t layer, uint32_t from, const Expected &expected,
-                                          uint32_t hidden) {
+// The mean absolute difference over the mean absolute value at the sampled rows [from, to), and those rows' count.
+std::pair<double, uint32_t> relativeError(const Run &run, uint32_t layer, uint32_t from, uint32_t to,
+                                          const Expected &expected, uint32_t hidden) {
   const uint64_t end = run.first + run.captured.size() / (uint64_t{kLayers} * hidden);
   double difference = 0.0, magnitude = 0.0;
   uint32_t rows = 0;
   for (uint32_t sample = 0; sample < kSampledRows.size(); ++sample) {
     const uint32_t row = kSampledRows[sample];
-    if (row < from || row >= end) continue;
+    if (row < from || row >= std::min<uint64_t>(to, end)) continue;
     require(row >= run.first, "a run captured no row " + std::to_string(row));
     ++rows;
     const uint16_t *got = run.captured.data() + (uint64_t{row - run.first} * kLayers + layer) * hidden;
@@ -377,24 +381,97 @@ int runDraftDecisions(Harness &harness, metal::MetalBackend &backend, std::span<
   return failures;
 }
 
+// The run's captured rows [from, to), and its last row's logits against the reference's of `row`.
+int compare(const Loaded &loaded, const char *what, const Run &run, uint32_t from, uint32_t row,
+            uint32_t to = kPromptRows) {
+  int failures = 0;
+  for (uint32_t layer = 0; layer < kLayers; ++layer) {
+    const auto [error, rows] = relativeError(run, layer, from, to, loaded.expected, loaded.fixture.layout.hiddenSize);
+    const bool within = rows && error <= kOutputBounds[layer];
+    std::printf("%s%s, layer %u's output at %u rows: mean|d|/mean|ref| %.5f (bound %.4f)\n", within ? "" : "FAIL: ",
+                what, layer, rows, error, kOutputBounds[layer]);
+    failures += !within;
+  }
+  const double kl = test::klDivergence(loaded.expected.logits(row), run.logits);
+  std::printf("%s%s, row %u's logits: KL %.3g (bound %.3g)\n", kl <= kLogitsBound ? "" : "FAIL: ", what, row, kl,
+              kLogitsBound);
+  return failures + !(kl <= kLogitsBound);
+}
+
+// The same target with its layers on the Neural Engine, from the same weights in fp16.
+int runNeuralLayers(Loaded &loaded) {
+  metal::MetalBackend &backend = loaded.backend;
+  int failures = 0;
+  const auto check = [&](bool holds, const std::string &what) {
+    std::printf("%s%s\n", holds ? "" : "FAIL: ", what.c_str());
+    failures += !holds;
+  };
+  const auto near = [&](std::span<const float> expected, const std::vector<float> &logits, const std::string &what,
+                        double bound = kLogitsBound) {
+    const double kl = test::klDivergence(expected, logits);
+    check(kl <= bound, "layers on the Neural Engine, " + what + ": KL " + std::to_string(kl));
+  };
+  Fixture fixture = loaded.fixture;
+  fixture.layout.neuralLayers = true;
+  test::NeuralLayersFixture(fixture.layout, seededTensors(fixture.layout)).write(fixture.root);
+  const std::span<const uint32_t> ids = loaded.ids;
+  const std::array<uint32_t, 2> whole{kCommandRows, kPromptRows - kCommandRows};
+  const std::array<uint32_t, 2> split{kSplitRow, kPromptRows - kSplitRow};
+  {
+    model::LoadedModel model = model::loadModel(backend, fixture.root, fixture.descriptor());
+    Harness harness(backend, model);
+    const Run run = harness.run(ids, whole, 1, 1);
+    // Each command runs in two parts; lastCapturedRows returns the first one's rows.
+    failures += compare(loaded, "layers on the Neural Engine, commands of 2048 and 1024 rows", run, kCommandRows,
+                        kPromptRows - 1, kCommandRows + 512);
+    failures += compare(loaded, "layers on the Neural Engine, commands of 1500 and 1572 rows",
+                        harness.run(ids, split, 1), kSplitRow, kPromptRows - 1, kSplitRow + 786);
+    near(loaded.expected.logits(kPromptRows), run.decoded, "a decode step after them");
+    // The windows take the keys since the last step from the pages, after a prompt or a step.
+    for (const kv::Format format : {kv::Format::BFloat16, kv::Format::Int8}) {
+      const auto decoded = [&](model::LoadedModel &target) {
+        return Harness(backend, target, format).run(ids, whole, 1, kDecodeCycles, nullptr, 64).decoded;
+      };
+      // INT8 K/V alone moves the GPU's logits by a KL of up to 0.0006.
+      const bool int8 = format == kv::Format::Int8;
+      near(decoded(loaded.model), decoded(model),
+           std::string("decode steps against the GPU's over ") + (int8 ? "INT8" : "bf16") + " K/V",
+           (int8 ? 2 : 1) * kLogitsBound);
+    }
+    check(model.neuralLayers()->release(), "the programs unloaded");
+    model.neuralLayers()->restore();
+    const Run cut = harness.run(ids, whole, kLayers);
+    check(cut.captured == run.captured && cut.logits == run.logits,
+          "in passes of one layer each, the programs reloaded: the same bits");
+    const std::vector<test::LaneLogits> lanes = harness.runLanes(lanePrompts(loaded.ids));
+    for (uint32_t lane = 0; lane < kLanes; ++lane) {
+      near(loaded.expected.logits(kLaneRows[lane] - 1), lanes[lane].prompt,
+           "lane " + std::to_string(lane) + " of four");
+      check(std::ranges::all_of(lanes[lane].step, [](float x) { return std::isfinite(x); }), "its decode step ran");
+    }
+  }
+  // No GPU can run them in its place: the command fails, and so does every later one.
+  ane::ProgramInstrumentation::arm({.failingEvaluation = 2});
+  model::LoadedModel model = model::loadModel(backend, fixture.root, fixture.descriptor());
+  const auto refused = [&] {
+    try {
+      static_cast<void>(Harness(backend, model).run(ids.first(40), std::array{40u}, 1));
+    } catch (const std::exception &error) {
+      return std::string_view(error.what()).starts_with("the Neural Engine");
+    }
+    return false;
+  };
+  check(refused(), "a command one of whose evaluations failed: refused");
+  check(refused(), "the command after it: refused");
+  return failures;
+}
+
 int runComparisons(Loaded &loaded) {
-  const model::MuseGlimmerLayout &layout = loaded.fixture.layout;
   const Expected &expected = loaded.expected;
   const std::span<const uint32_t> ids = loaded.ids;
   int failures = 0;
-  // The run's captured rows from `from` on, and its last row's logits against the reference's of `row`.
   const auto check = [&](const char *what, const Run &run, uint32_t from, uint32_t row) {
-    for (uint32_t layer = 0; layer < kLayers; ++layer) {
-      const auto [error, rows] = relativeError(run, layer, from, expected, layout.hiddenSize);
-      const bool within = rows && error <= kOutputBounds[layer];
-      std::printf("%s%s, layer %u's output at %u rows: mean|d|/mean|ref| %.5f (bound %.4f)\n", within ? "" : "FAIL: ",
-                  what, layer, rows, error, kOutputBounds[layer]);
-      failures += !within;
-    }
-    const double kl = test::klDivergence(expected.logits(row), run.logits);
-    std::printf("%s%s, row %u's logits: KL %.3g (bound %.3g)\n", kl <= kLogitsBound ? "" : "FAIL: ", what, row, kl,
-                kLogitsBound);
-    failures += !(kl <= kLogitsBound);
+    failures += compare(loaded, what, run, from, row);
   };
   Harness harness(loaded.backend, loaded.model);
   const std::array<uint32_t, 1> one{kCommandRows};
@@ -439,7 +516,7 @@ int runComparisons(Loaded &loaded) {
 
 // On the kernels as serving compiles them.
 int runBitwise(Loaded &loaded) {
-  int failures = runComparisons(loaded);
+  int failures = runComparisons(loaded) + runNeuralLayers(loaded);
   const std::span<const uint32_t> ids = loaded.ids;
   const uint32_t tokens = loaded.fixture.layout.vocabularySize;
   const auto check = [&](bool same, const std::string &what) {

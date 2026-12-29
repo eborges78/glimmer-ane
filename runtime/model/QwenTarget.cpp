@@ -401,12 +401,33 @@ void QwenTarget::addPrefillMixer(PrefillStep &step, const QwenGdnWeights &mixer,
              mixer.outputProjection, outputPlan);
 }
 
-// With spilled history, a prompt sequence attends staging that the step's reads fill, and a decode step attends
-// through lists that those reads locate: its rows read only Full pages through their page tables.
 void QwenTarget::addPrefillMixer(PrefillStep &step, const QwenAttentionWeights &mixer, ops::PreparedInput normalized,
                                  BlockOutput output, std::span<const ops::AttentionBlocks> blocks) const {
   const QwenTargetPrefillBuffers &b = step.buffers;
   const ops::Linear &linear = this->linear(step);
+  linear.add(step.graph,
+             {.input = b.normalized, .output = b.fullPacked, .scratch = b.linearScratch,
+              .prepared = std::move(normalized)},
+             mixer.inputProjection, linear.plan(mixer.inputProjection, step.rows));
+  const ops::LinearPlan outputPlan =
+      linear.plan(mixer.outputProjection, step.outputRows(),
+                  output.residual ? ops::LinearEpilogue::Residual : ops::LinearEpilogue::None, nullptr, step.rows);
+  const ops::PreparedInput hidden = addPrefillAttention(step, mixer, outputPlan.input(), blocks);
+  // The residual is gathered into the normalized rows, which the input projection has read by now.
+  metal::MetalBuffer residual =
+      output.residual ? addReadResidual(step, std::move(output.residual)) : metal::MetalBuffer{};
+  linear.add(step.graph,
+             {.input = b.attentionHidden, .output = std::move(output.rows), .residual = std::move(residual),
+              .scratch = b.linearScratch, .prepared = hidden},
+             mixer.outputProjection, outputPlan);
+}
+
+// With spilled history, a prompt sequence attends staging that the step's reads fill, and a decode step attends
+// through lists that those reads locate: its rows read only Full pages through their page tables.
+ops::PreparedInput QwenTarget::addPrefillAttention(PrefillStep &step, const QwenAttentionWeights &mixer,
+                                                   ops::LinearInput input,
+                                                   std::span<const ops::AttentionBlocks> blocks) const {
+  const QwenTargetPrefillBuffers &b = step.buffers;
   const uint32_t layer = step.attentionLayer++;
   const ops::AttentionVariant variant = geometry_.attentionVariant(layer);
   if (!blocks.empty() && blocks.size() != step.sequences.size())
@@ -414,10 +435,6 @@ void QwenTarget::addPrefillMixer(PrefillStep &step, const QwenAttentionWeights &
   const std::span<const kv::ChunkedPrefillParams> sequences = step.attentionSequences();
   const ops::AttentionRows rows = step.attentionRows(variant.windowTokens != 0);
   const ops::LaneTable &pageTables = step.pageTables[geometry_.kvLayout.blockPage(layer)];
-  linear.add(step.graph,
-             {.input = b.normalized, .output = b.fullPacked, .scratch = b.linearScratch,
-              .prepared = std::move(normalized)},
-             mixer.inputProjection, linear.plan(mixer.inputProjection, step.rows));
   // The q/k projection stores each row's key and value in its page slot.
   ops::PagedAttention::addProjection(step.graph, b.fullPacked, mixer.queryNorm, mixer.keyNorm, b.ropeCos, b.ropeSin,
                                      b.fullQueries, step.kvLayers[layer], pageTables, sequences, rows,
@@ -449,22 +466,12 @@ void QwenTarget::addPrefillMixer(PrefillStep &step, const QwenAttentionWeights &
   // Only each sequence's last row is read, so only the tile that holds it attends.
   const bool lastRows = !step.readRows.empty();
   const ops::AttentionPlan &plan = variant.windowTokens ? *step.windowedAttention : *step.attention;
-  const ops::LinearPlan outputPlan =
-      linear.plan(mixer.outputProjection, step.outputRows(),
-                  output.residual ? ops::LinearEpilogue::Residual : ops::LinearEpilogue::None, nullptr, step.rows);
-  const ops::PreparedInput hidden = ops::PagedAttention::addAttention(
+  return ops::PagedAttention::addAttention(
       step.graph, lastRows ? ops::PagedAttention::lastTiles(plan) : plan, b.fullQueries, b.attentionPartials,
       b.attentionStatistics, sequences, historyTables, histories, rows,
       {b.fullPacked, b.attentionHidden, lastRows ? ops::AttentionOutput::Last : ops::AttentionOutput::Every,
-       b.linearScratch, lastRows ? ops::LinearInput::Plain : outputPlan.input()},
+       b.linearScratch, lastRows ? ops::LinearInput::Plain : input},
       mixer.sinks);
-  // The residual is gathered into the normalized rows, which the input projection has read by now.
-  metal::MetalBuffer residual =
-      output.residual ? addReadResidual(step, std::move(output.residual)) : metal::MetalBuffer{};
-  linear.add(step.graph,
-             {.input = b.attentionHidden, .output = std::move(output.rows), .residual = std::move(residual),
-              .scratch = b.linearScratch, .prepared = hidden},
-             mixer.outputProjection, outputPlan);
 }
 
 void QwenTarget::addPrefillDenseFfn(PrefillStep &step, uint32_t index, const ops::NormWeights &norm,

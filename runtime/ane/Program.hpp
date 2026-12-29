@@ -73,6 +73,8 @@ public:
   // Keeps the source and `weights` in `cache` under the service's key, so that later processes load without compiling.
   Program(std::string_view mil, std::span<const uint8_t> weights, Limits limits,
           const std::filesystem::path &cache = cacheDirectory());
+  // The program whose model.mil and weights lie in `directory`, which must stay there; `key` tells its contents apart.
+  Program(const std::filesystem::path &directory, const std::string &key, Limits limits);
   // Does not throw; an unload whose wait ended stays queued.
   ~Program();
   Program(const Program &) = delete;
@@ -81,6 +83,7 @@ public:
   [[nodiscard]] uint32_t procedure(std::string_view function) const;
   // In the order bind() takes their surfaces.
   [[nodiscard]] const std::vector<std::string> &inputs(uint32_t procedure) const;
+  [[nodiscard]] const std::vector<std::string> &outputs(uint32_t procedure) const;
 
   // A procedure over fixed surfaces, which it keeps alive; copies share it.
   class Binding final {
@@ -90,13 +93,21 @@ public:
     std::shared_ptr<const State> state_;
     friend class Program;
   };
-  [[nodiscard]] Binding bind(uint32_t procedure, std::span<const Surface> inputs, const Surface &output) const;
+  [[nodiscard]] Binding bind(uint32_t procedure, std::span<const Surface> inputs,
+                             std::span<const Surface> outputs) const;
+  [[nodiscard]] Binding bind(uint32_t procedure, std::span<const Surface> inputs, const Surface &output) const {
+    return bind(procedure, inputs, std::span(&output, 1));
+  }
 
-  // Starts once `event` reaches `wait` and raises it to `signal`, unless the evaluation fails. `done` gets
+  // Starts once `event` reaches `wait` and raises `raised` to `signal`, unless the evaluation fails. `done` gets
   // whether it ran, on a thread of the service's or before enqueue() returns; the caller ignores all but the first
   // report, and any for an enqueue() that threw.
+  void enqueue(const Binding &binding, const metal::SharedEvent &event, uint64_t wait, const metal::SharedEvent &raised,
+               uint64_t signal, std::function<void(bool)> done);
   void enqueue(const Binding &binding, const metal::SharedEvent &event, uint64_t wait, uint64_t signal,
-               std::function<void(bool)> done);
+               std::function<void(bool)> done) {
+    enqueue(binding, event, wait, event, signal, std::move(done));
+  }
 
   // No evaluation may be in flight. The service keeps the compilation.
   void unload(Limits limits);
@@ -104,6 +115,10 @@ public:
   void load(Limits limits);
 
 private:
+  explicit Program(Limits limits);
+  // Compiles what the service does not hold yet, and loads it.
+  void open(const std::filesystem::path &directory, const std::string &key);
+
   struct Impl;
   // Shared with the work this program queues on the service's queue.
   std::shared_ptr<Impl> impl_;

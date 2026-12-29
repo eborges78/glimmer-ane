@@ -168,10 +168,11 @@ constexpr std::string_view kHostStepLibrary = "host-step.metallib";
 // How long after an undecided spin check (the GPU was busy) awake steps check again.
 constexpr auto kHostStepSpinRecheck = std::chrono::seconds(10);
 
-// A signal ends a command buffer; a host step adds one more for the GPU's spin and one for its beside dispatches.
+// A signal that submits ends a command buffer; a host step adds one more for the GPU's spin and one for its beside
+// dispatches.
 NSUInteger addedBuffers(const EventStep &step) noexcept {
     switch (step.kind) {
-    case EventStep::Kind::Signal: return 1;
+    case EventStep::Kind::Signal: return step.submits;
     case EventStep::Kind::Wait: return 0;
     case EventStep::Kind::Hold: return 1;
     case EventStep::Kind::Host: return 1 + (step.gpu == HostStepGpu::Awake) + (step.beside > 0);
@@ -1218,6 +1219,8 @@ struct MetalBackend::Impl {
     uint64_t lastCommandBuffers = 0;
     // Encodes a command's second part into its first part's buffer.
     bool wholeParts = false;
+    // The wakers may outlive the backend.
+    std::shared_ptr<std::atomic<uint64_t>> wakes = std::make_shared<std::atomic<uint64_t>>(0);
     // Copies a binding, counted from the last, after each dispatch of a pipeline with this name prefix.
     std::string everyPrefix;
     uint32_t everyFromLast = 0;
@@ -1907,6 +1910,7 @@ struct MetalBackend::Impl {
                 [command addCompletedHandler:^(id<MTLCommandBuffer> ended) {
                     if (ended.status == MTLCommandBufferStatusError) signaled.signal(value);
                 }];
+                if (!step.submits) continue;
                 handOnLeading();
                 open();
             }
@@ -2549,6 +2553,30 @@ SharedEvent MetalBackend::newSharedEvent() {
     return SharedEvent(std::move(result));
 }
 
+std::function<void()> MetalBackend::newWaker() {
+    checkOperation();
+    constexpr NSUInteger kBytes = 256;
+    id<MTLCommandQueue> queue = [impl_->device newCommandQueue];
+    id<MTLBuffer> buffer = [impl_->device newBufferWithLength:kBytes options:MTLResourceStorageModePrivate];
+    if (!queue || !buffer) throw MetalBackendError("unable to create the queue that wakes the GPU");
+    std::function<void()> wake = [queue, buffer] {
+        @autoreleasepool {
+            id<MTLCommandBuffer> command = [queue commandBuffer];
+            id<MTLBlitCommandEncoder> encoder = [command blitCommandEncoder];
+            [encoder fillBuffer:buffer range:NSMakeRange(0, kBytes) value:0];
+            [encoder endEncoding];
+            [command commit];
+        }
+    };
+#ifdef SPLASH_BACKEND_INSTRUMENTATION
+    wake = [wake = std::move(wake), wakes = impl_->wakes] {
+        ++*wakes;
+        wake();
+    };
+#endif
+    return wake;
+}
+
 CommandTiming MetalBackend::submit(const ComputeDispatch &dispatch) {
     return submitCommandAsync({&dispatch, 1}).wait();
 }
@@ -2676,6 +2704,8 @@ std::string MetalBackend::unhealthyReason() const {
 }
 
 #ifdef SPLASH_BACKEND_INSTRUMENTATION
+uint64_t BackendInstrumentation::wakes(const MetalBackend &backend) { return *backend.impl_->wakes; }
+
 uint64_t BackendInstrumentation::submittedCommands(
     const MetalBackend &backend) {
     std::lock_guard lock(backend.impl_->asyncState->gateMutex);

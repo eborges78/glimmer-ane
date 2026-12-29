@@ -541,7 +541,8 @@ public:
       return tensor ? sectionFloatTensor(source, section.rows, section.columns)
                     : router(source.name, section.rows, section.columns);
     case Kind::RoutedExperts: return sectionExperts(sources, section.rows, section.columns);
-    case Kind::Ones: return;
+    case Kind::Ones:
+    case Kind::Elsewhere: return;
     }
   }
 

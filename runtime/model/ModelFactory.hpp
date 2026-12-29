@@ -57,6 +57,8 @@ struct ModelLoadOptions final {
   bool streamTokens = false;
   VerifyRows verifyRows = VerifyRows::Auto;
   uint32_t lanes = ExecutionLimits::defaultLanes;
+  // Ends the wait for the Neural Engine to load a target's programs.
+  std::function<bool()> cancelled{};
 };
 
 struct LoadedModel final {
@@ -94,6 +96,10 @@ struct LoadedModel final {
     return std::visit([](const auto &weights) -> const std::string & {
       return weights.manifestFingerprintSha256;
     }, target);
+  }
+  // Null unless the Neural Engine holds the layers' matrices.
+  [[nodiscard]] ops::NeuralLayers *neuralLayers() const noexcept {
+    return std::visit([](const auto &weights) -> ops::NeuralLayers * { return weights.neuralLayers.get(); }, target);
   }
   // Null unless the routed experts stream.
   [[nodiscard]] ExpertStore *expertStore() const noexcept {
@@ -166,7 +172,7 @@ loadModel(metal::MetalBackend &backend,
                                         const ModelDescriptor &descriptor, const ModelLoadOptions &options);
 [[nodiscard]] QwenTargetGeometry targetGeometry(const LoadedModel &model);
 
-// The FFN layers of a target whose every layer's FFN is dense, else none.
+// The FFN layers of a target whose every layer's FFN is dense and the GPU's alone, else none.
 [[nodiscard]] std::vector<ops::SwiGluProjections> aneFfnLayers(const LoadedModel &model);
 // Runs `use` on a prefill arena allocated for the call: a full chunk's dense FFN buffers and the two hidden rows.
 void withPrefillArena(

@@ -10,6 +10,7 @@
 #include "model/RuntimeArenas.hpp"
 #include "model/WeightStore.hpp"
 #include "ops/KvSlotFormat.hpp"
+#include "ops/NeuralLayers.hpp"
 
 #include <array>
 #include <chrono>
@@ -211,8 +212,8 @@ void reportLanesPastDefault(EngineMemoryPlan &plan, const std::optional<EngineMe
 }
 
 // Only where memory runs fewer requests at once than there are lanes.
-void reportConcurrentRequests(const EngineMemoryBreakdown &budget, uint32_t served, const model::ExpertStore *store,
-                              const model::CompositeStateLayout &states) {
+void reportConcurrentRequests(const EngineMemoryBreakdown &budget, uint64_t neuralBytes, uint32_t served,
+                              const model::ExpertStore *store, const model::CompositeStateLayout &states) {
   const uint32_t lanes = budget.maximumBatchWidth, requests = budget.concurrentRequests;
   std::string typical, lighter;
   bool typicalFewer = false;
@@ -250,7 +251,7 @@ void reportConcurrentRequests(const EngineMemoryBreakdown &budget, uint32_t serv
     const uint64_t asked = budget.hardBudgetBytes + budget.moreRequestsBytes;
     if (EngineMemoryPolicy::hardBudgetBytes(budget.recommendedWorkingSetBytes, asked, budget.physicalMemoryBytes) ==
         asked)
-      remedies.push_back("--max-memory " + std::to_string((asked + kMiB - 1) / kMiB) + "M or more");
+      remedies.push_back("--max-memory " + std::to_string((asked + neuralBytes + kMiB - 1) / kMiB) + "M or more");
   }
   if (budget.moreRequestsContextTokens)
     remedies.push_back("--max-context " + std::to_string(budget.moreRequestsContextTokens) + " or less");
@@ -471,8 +472,13 @@ RuntimeResources::RuntimeResources(const RuntimeResourcesConfig &config, std::un
       cacheIdentity_(std::move(cacheIdentity)), memoryGovernor_(std::move(memoryGovernor)), startClaim_(startClaim),
       startScope_(std::move(startScope)), diskSpace_(std::move(disk.space)), aneFfn_(std::move(aneFfn.split)),
       releasableMemory_(model_.images.get(), model_.expertStore(),
-                        ReleasableMemory::Split{[this] { return aneFfn_ && aneFfn_->release(); },
+                        ReleasableMemory::Split{[this] {
+                                                  ops::NeuralLayers *neural = model_.neuralLayers();
+                                                  return neural ? neural->release() : aneFfn_ && aneFfn_->release();
+                                                },
                                                 [this] {
+                                                  ops::NeuralLayers *neural = model_.neuralLayers();
+                                                  if (neural) neural->restore();
                                                   if (aneFfn_) aneFfn_->restore();
                                                 }}),
       aneFfnOutcome_(aneFfn.outcome), kvFormat_(config.kvFormat), buildId_(config.buildId),
@@ -625,8 +631,9 @@ StreamedMemoryInputs streamedMemoryInputs(const RuntimeResourcesConfig &config, 
 }
 
 std::unique_ptr<RuntimeResources>
-RuntimeResources::create(const RuntimeResourcesConfig &config,
+RuntimeResources::create(const RuntimeResourcesConfig &given,
                          uint32_t requestedContextTokens) {
+  RuntimeResourcesConfig config = given;
   if (config.metallibPath.empty() || config.modelRoot.empty() ||
       !kv::validFormat(config.kvFormat) || !ops::validFormat(config.stateFormat) ||
       !config.model.valid() || !config.hostMemory || !config.diskVolume ||
@@ -649,10 +656,21 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
     throw RuntimeResourcesError(RuntimeResourceStage::BackendCreation, error);
   }
 
-  const DeviceCapabilities &device = backend->capabilities();
+  DeviceCapabilities device = backend->capabilities();
   if (auto error = device.validationError()) {
     throw RuntimeResourcesError(RuntimeResourceStage::CapabilityValidation,
                                 *error);
+  }
+  // The weights the Neural Engine holds, which are none of Metal's memory: the plan is a Mac's without theirs.
+  uint64_t neuralBytes = 0;
+  if (std::visit([](const auto &layout) { return layout.neuralLayers; }, config.model.target)) try {
+    neuralBytes = ops::NeuralLayers::Manifest::read(config.modelRoot / ops::NeuralLayers::kDirectory).weightBytes();
+    for (uint64_t *bytes : {&device.recommendedMaxWorkingSetBytes, &device.physicalMemoryBytes})
+      *bytes = saturatingSubtract(*bytes, neuralBytes);
+    if (config.maximumMemoryBytes)
+      config.maximumMemoryBytes = std::max<uint64_t>(1, saturatingSubtract(config.maximumMemoryBytes, neuralBytes));
+  } catch (const std::exception &error) {
+    throw RuntimeResourcesError(RuntimeResourceStage::Configuration, error.what());
   }
 
   const auto admitMetalOperation = [cancelled = config.cancelled, pressure = config.memoryPressure,
@@ -810,8 +828,8 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
                          "routed experts", "load with their layers");
     inputs = inputsOf(config.lanes);
     if (config.maximumMemoryBytes > inputs.hardBudgetBytes)
-      logLine("--max-memory capped: its ", gibibytes(config.maximumMemoryBytes),
-              " exceed the most it can set on this Mac, ", gibibytes(inputs.hardBudgetBytes),
+      logLine("--max-memory capped: its ", gibibytes(config.maximumMemoryBytes + neuralBytes),
+              " exceed the most it can set on this Mac, ", gibibytes(inputs.hardBudgetBytes + neuralBytes),
               ", Metal's recommended working set less its margin.");
     // The automatic tier gives way where the start holds more without its staging and floors.
     if (stateStagingBytes && config.cacheDisk.automatic) {
@@ -858,7 +876,7 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
       fewerStores =
           streamedPlan(inputsOf(model::ExecutionLimits::defaultLanes), stateStagingBytes, 0).plan.value_or(stores);
     // Fail before loading what macOS cannot make room for; the guard keeps checking as residency grows.
-    admitMetalOperation(weights.targetWeightsBytes + weights.draftWeightsBytes);
+    admitMetalOperation(weights.targetWeightsBytes + weights.draftWeightsBytes + neuralBytes);
   } catch (const RuntimeResourcesError &) {
     throw;
   } catch (const metal::MetalAllocationError &error) {
@@ -885,7 +903,8 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
                                .weights = config.weights,
                                .streamTokens = config.streamTokens,
                                .verifyRows = config.verifyRows,
-                               .lanes = config.lanes});
+                               .lanes = config.lanes,
+                               .cancelled = config.cancelled});
     requireLoadedModel(loaded);
     const std::chrono::duration<double> loading = AwakeClock::now() - started;
     logLine("Weights loaded in ", std::fixed, std::setprecision(2), loading.count(), " s.");
@@ -976,7 +995,7 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
                                       stateStagingBytes, memoryPlan.breakdown().aneFfnBytes).plan,
                              stores, fewerStores, files.weights.tableName, config.lanes, served);
     memoryPlan.noteConcurrentRequests(served);
-    reportConcurrentRequests(memoryPlan.breakdown(), served, loaded.expertStore(), stateLayout);
+    reportConcurrentRequests(memoryPlan.breakdown(), neuralBytes, served, loaded.expertStore(), stateLayout);
     const EngineMemoryBreakdown &budget = memoryPlan.breakdown();
     const KvSpillPlan &spill = budget.kvSpill;
     const std::string spillOff = spillOffReason(config.model, kvLayout, spill, stateStagingBytes && kvFileOpen);

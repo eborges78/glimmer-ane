@@ -11,18 +11,21 @@
 
 namespace splash::ane {
 
-// Hands a Metal command's jobs to the Neural Engine over a shared event a lane, whose jobs overlap the other lane's.
-// A failure or a job past `bound` retires the handoff for good and raises both events past their waits. Engine thread.
+// Hands a Metal command's jobs to the Neural Engine over a shared event a lane, whose jobs overlap the other lanes'.
+// A failure or a job past `bound` retires the handoff for good and raises every event past its waits. Engine thread.
 class Handoff final {
 public:
   static constexpr uint32_t kLanes = 2;
+  // The service stalls on more evaluations of a program than its queue depth, 127, and counts one until its report
+  // returns, which may start another.
+  static constexpr uint32_t kMostStarted = 126;
   // True once the job ran; only the first call counts.
   using Report = std::function<void(bool success)>;
   // Starts work that waits for `event` to reach `wait` and raises it to `signal`; throws if it cannot start.
   using Start = std::function<void(const metal::SharedEvent &event, uint64_t wait, uint64_t signal,
                                    Report report)>;
 
-  Handoff(metal::MetalBackend &backend, AwakeClock::duration bound);
+  Handoff(metal::MetalBackend &backend, AwakeClock::duration bound, uint32_t lanes = kLanes);
   // Retires, and waits at most one bound for the jobs it started.
   ~Handoff();
   Handoff(const Handoff &) = delete;
@@ -33,8 +36,12 @@ public:
   // A value of the lane's event no step has taken; once retired, one the event has reached.
   [[nodiscard]] uint64_t next(uint32_t lane = 0);
 
-  // The command may already be committed. Never throws for the agent's faults: the job then counts as failed.
-  void queue(uint64_t ready, uint64_t done, const Start &start, uint32_t lane = 0);
+  // The command may already be committed. Never throws for the agent's faults: the job then counts as failed. Jobs
+  // start in their order, here or on a thread that reports an earlier one: one waits, and those after it, while
+  // kMostStarted of its `program` have started and not reported. The GPU, idle while the job runs, is woken just before
+  // the job has run for `expected`; zero leaves it asleep.
+  void queue(uint64_t ready, uint64_t done, Start start, uint32_t lane = 0, uint32_t program = 0,
+             AwakeClock::duration expected = {});
   // The agent's time over a command's jobs, in all and the longest job's; none for a job's wait behind another.
   struct Ran final {
     AwakeClock::duration total{}, longest{};

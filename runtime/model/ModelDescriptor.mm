@@ -10,6 +10,7 @@
 #include "metal/abi/PagedAttention.h"
 #include "metal/abi/Vision.h"
 #include "ops/MoE.hpp"
+#include "ops/NeuralLayers.hpp"
 
 #import <Foundation/Foundation.h>
 
@@ -1619,6 +1620,13 @@ ModelDescriptor inspectModelRoot(const std::filesystem::path &root) {
     ModelDescriptor result = describeSourceModel(std::move(name), targetFormat, visionFormat, config, draft);
     result.sourceIdentity = std::move(sourceIdentity);
     if (!result.valid()) throw std::invalid_argument("incompatible target and draft model");
+    if (std::filesystem::exists(root / ops::NeuralLayers::kDirectory)) {
+      auto *layout = std::get_if<MuseGlimmerLayout>(&result.target);
+      if (!layout || result.targetSource != TargetSource::Gguf || std::filesystem::exists(root / "lora"))
+        throw std::invalid_argument("the Neural Engine holds the layers of a Muse Glimmer GGUF without a LoRA adapter "
+                                    "only");
+      layout->neuralLayers = true;
+    }
     if (std::filesystem::exists(root / "lora")) {
       // An adapted shared expert needs the dense SwiGLU path, which cannot run trellis projections.
       if (!result.oqh.empty())

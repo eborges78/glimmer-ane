@@ -25,11 +25,13 @@ QwenAttentionWeights readQwenAttention(WeightFile &file, const BlockTargetFormat
                                        const QwenTargetDimensions &target) {
   QwenAttentionWeights attention;
   const uint32_t queryColumns = target.attentionGatesAfterQueries ? 2 * target.attentionWidth : 0;
-  attention.inputProjection = format.fused(file, target.packedFullWidth, target.hiddenSize,
-                                           {{"attn-q", queryColumns}, "attn-k", "attn-v"});
+  if (!target.neuralLayers)
+    attention.inputProjection = format.fused(file, target.packedFullWidth, target.hiddenSize,
+                                             {{"attn-q", queryColumns}, "attn-k", "attn-v"});
   attention.queryNorm = format.norm(file, target.attentionHeadDimension, "query-norm");
   attention.keyNorm = format.norm(file, target.attentionHeadDimension, "key-norm");
-  attention.outputProjection = format.projection(file, target.hiddenSize, target.attentionWidth, "attention-output");
+  if (!target.neuralLayers)
+    attention.outputProjection = format.projection(file, target.hiddenSize, target.attentionWidth, "attention-output");
   if (target.attentionSinks)
     attention.sinks = file.section(uint64_t{target.attentionQueryHeads} * kFloat32Bytes, "attention-sinks");
   return attention;
@@ -64,6 +66,7 @@ QwenMixerWeights readQwenMixer(WeightFile &file, const BlockTargetFormat &format
 
 QwenDenseFfnWeights readDenseFfn(WeightFile &file, const BlockTargetFormat &format,
                                  const QwenTargetDimensions &target) {
+  if (target.neuralLayers) return {};
   return {format.projection(file, target.intermediateSize, target.hiddenSize, "mlp-gate"),
           format.projection(file, target.intermediateSize, target.hiddenSize, "mlp-up"),
           format.projection(file, target.hiddenSize, target.intermediateSize, "mlp-down")};
