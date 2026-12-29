@@ -4264,7 +4264,7 @@ WarmupStepResult Runtime::warmupDecodeBatch(uint32_t width) {
   const bool checking = first && impl_->stepCosts && impl_->stepCosts->measured(width);
   const std::vector<ops::StepRows> checkSteps =
       checking ? impl_->stepCosts->levelSteps(width) : std::vector<ops::StepRows>{};
-  const uint32_t laneBlocks = checking ? StepCosts::laneBlocks(checkSteps) : 1;
+  const uint32_t laneBlocks = checking ? StepCosts::laneBlocks(checkSteps) : StepCosts::laneBlocks({});
   double wallSeconds = 0.0;
   std::vector<WarmupLaneResult> lanes;
   std::vector<WarmupPages> pages(width);
@@ -4395,7 +4395,7 @@ void Runtime::prepareDecodeBatches(std::span<const uint32_t> widths, const std::
   request.maxNewTokens = 16;
   beginColdRequest(request, impl_->geometry.target.lanes - 1);
   try {
-    const WarmupPages pages = decodeLanePages(0, 1, impl_->kvPages.layout().blockPages());
+    const WarmupPages pages = decodeLanePages(0, StepCosts::laneBlocks({}), impl_->kvPages.layout().blockPages());
     requireRunwayPages(impl_->kvPages, pages, impl_->geometry.target.lanes);
     BatchPlan prefillPlan{.kind = WorkKind::Prefill, .items = {{id, 1}}, .decodeStage = DecodeStage::Regular};
     ModelBatchItem item = warmupItem(id, 0, 1, pages);
@@ -4431,7 +4431,7 @@ WarmupStepResult Runtime::warmupCompositeStateRestore() {
   try {
     // Non-contiguous physical ids exercise the page-table lookup.
     WarmupPages pages;
-    for (const uint32_t block : {12u, 10u, 11u})
+    for (const uint32_t block : {12u, 10u, 11u, 9u})
       pages.add(block, impl_->kvPages.layout().blockPages());
     requireRunwayPages(impl_->kvPages, pages, impl_->geometry.target.lanes);
     BatchPlan plan{.kind = WorkKind::Prefill,

@@ -26,7 +26,7 @@ uint32_t headFlags(GdnShape shape, GdnHeadOrder order) noexcept {
 static_assert(offsetof(GDNDecodeBatchParams, conv_layer_bytes) == 8);
 
 // The decode kernels hold SPLASH_GDN_NARROW_ROWS rows of a lane, and the _r16 ones every row of a verify block.
-static_assert(SPLASH_TARGET_VERIFY_ROWS == 16 && SPLASH_GDN_NARROW_ROWS < SPLASH_TARGET_VERIFY_ROWS,
+static_assert(SPLASH_TARGET_VERIFY_ROWS % 16 == 0 && SPLASH_GDN_NARROW_ROWS < SPLASH_TARGET_VERIFY_ROWS,
               "the _r16 kernels hold every row of a block");
 
 // A GDN shape the Metal kernels are compiled for. The scans and the fold read no packed rows, so shapes of one head
@@ -280,7 +280,7 @@ PreparedInput GDN::addDecode(metal::CommandGraph &graph, GdnDecodeBuffers buffer
   for (uint32_t lane = 0; lane < lanes; ++lane) {
     const uint32_t path = buffers.pendingPaths[lane];
     // A pending path starts with a step's anchor.
-    if ((path && !(path & 1)) || path >> SPLASH_TARGET_VERIFY_ROWS)
+    if ((path && !(path & 1)) || uint64_t{path} >> SPLASH_TARGET_VERIFY_ROWS)
       throw std::invalid_argument("invalid GDN decode tape");
     most = std::max(most, static_cast<uint32_t>(std::popcount(path)));
     params.pending_path[lane] = path;

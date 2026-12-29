@@ -324,6 +324,8 @@ step](#the-rows-of-a-step)). Which rows these are, and how many each lane gets,
 only the draft's selector knows, on the GPU. It writes a layout, a
 `SplashLaneRows` for each lane, and every operator that works by lane reads that.
 On the host a lane has only a cap, 8 or 16 rows, which sizes grids and scratch.
+A build with `VERIFY_ROWS=32` caps it at 32 and serves half as many lanes; the tests
+do not cover it.
 Rows that belong to no lane are computed by the projections but never selected,
 attended, routed or retained.
 

@@ -19,8 +19,9 @@ constant constexpr ushort SplashRelativeKvHeads = SPLASH_RELATIVE_ATTENTION_KV_H
 constant constexpr ushort SplashRelativeHeadDim = SPLASH_RELATIVE_ATTENTION_HEAD_DIM;
 constant constexpr ushort SplashRelativeQueryHeads = SPLASH_RELATIVE_ATTENTION_QUERY_HEADS;
 constant constexpr ushort SplashRelativeSimdgroups = SplashRelativeHeadDim / 32;
-// Distances a page's product takes: a page's 32 tokens and the 16 positions a part can span.
-constant constexpr ushort SplashRelativeSpan = 48, SplashRelativeSlack = 15;
+// Distances a page's product takes: a page's 32 tokens and the positions a part can span, a verify block's rows.
+constant constexpr ushort SplashRelativeSlack = SPLASH_TARGET_VERIFY_ROWS - 1;
+constant constexpr ushort SplashRelativeSpan = 33 + SplashRelativeSlack;
 // A token past every position a sequence reaches.
 constant constexpr uint SplashRelativeUnseen = 1u << 30;
 static_assert(SPLASH_TARGET_VERIFY_ROWS - 1 <= SplashRelativeSlack, "a tree's depths lie within the slack");
