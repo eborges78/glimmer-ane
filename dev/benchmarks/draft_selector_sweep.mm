@@ -123,6 +123,7 @@ int main(int argc, char **argv) {
              bfloatRows(backend, uint64_t{lanes} * kPositions * kRank, 3 + repeat, "draft selector hidden"),
              zeroed(backend, uint64_t{lanes} * kChain * sizeof(uint32_t), "draft tree chain token"),
              zeroed(backend, uint64_t{lanes} * kChain * kAgreements * sizeof(float), "draft tree chain rate"),
+             zeroed(backend, uint64_t{lanes} * (sizeof(DraftTreeText) + sizeof(uint32_t)), "draft tree text"),
              zeroed(backend, treeRows * sizeof(uint32_t), "draft tree token"),
              zeroed(backend, treeRows * sizeof(TreeRow), "draft tree row"),
              zeroed(backend, treeRows * 2 * sizeof(float), "draft tree score"),

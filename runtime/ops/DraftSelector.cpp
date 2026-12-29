@@ -108,6 +108,7 @@ void DraftSelector::add(metal::CommandGraph &graph, const DraftSelectorBuffers &
   DraftTreeParams tree{};
   tree.lanes = count;
   tree.positions = positions;
+  tree.text_words = static_cast<uint32_t>(buffers.texts.sizeBytes() / (uint64_t{count} * sizeof(uint32_t)));
   tree.softcap = softcap;
   std::ranges::copy(stopTokens_.ids, tree.stop_tokens);
   for (uint32_t lane = 0; lane < count; ++lane) {
@@ -151,6 +152,7 @@ void DraftSelector::add(metal::CommandGraph &graph, const DraftSelectorBuffers &
   requireBytes(buffers.chainRates,
                uint64_t{count} * SPLASH_TREE_CHAIN_TOKENS * SPLASH_TREE_AGREEMENTS * sizeof(float),
                "draft tree chain rate");
+  requireBytes(buffers.texts, uint64_t{count} * (sizeof(DraftTreeText) + sizeof(uint32_t)), "draft tree text");
   requireBytes(buffers.treeTokens, treeRows * sizeof(uint32_t), "draft tree token");
   requireBytes(buffers.trees, treeRows * sizeof(TreeRow), "draft tree row");
   requireBytes(buffers.treeScores, treeRows * 2 * sizeof(float), "draft tree score");
@@ -168,7 +170,8 @@ void DraftSelector::add(metal::CommandGraph &graph, const DraftSelectorBuffers &
   // One thread a position and predecessor; the group's first thread then grows the tree.
   graph.add("draft_select_tree",
             {buffers.candidates, buffers.unary, buffers.partialValues, buffers.chainTokens, buffers.chainRates,
-             buffers.treeTokens, buffers.trees, buffers.treeScores, buffers.treeSizes, buffers.treeCaps},
+             buffers.treeTokens, buffers.trees, buffers.treeScores, buffers.treeSizes, buffers.treeCaps,
+             buffers.texts},
             tree, {count, 1, 1}, {positions * SPLASH_DRAFT_CANDIDATES, 1, 1});
 }
 

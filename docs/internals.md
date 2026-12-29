@@ -1469,6 +1469,11 @@ next, or those that followed the latest earlier occurrence of the lane's last
 tokens (`LookupIndex`). Where such copies fill the rows at a chance of 0.9 or
 more, the cycle runs no draft.
 
+A tree may be deeper than the draft has positions: in a build of 32 verify rows, or
+after a draft of eight rows. It then goes on from the draft's likeliest path with the
+tokens that followed the longest, then latest, earlier occurrence of its end. Only the
+GPU knows that path, so the selector searches the lane's text itself (`DraftTreeText`).
+
 Under `--verify-rows auto` the host chooses the number of rows before the cycle
 runs:
 

@@ -32,6 +32,8 @@ struct DraftSelectorBuffers final {
   // Host chains: uint32 [lanes][SPLASH_TREE_CHAIN_TOKENS], and their fp32 estimates by SPLASH_TREE_AGREEMENTS.
   metal::MetalBuffer chainTokens;
   metal::MetalBuffer chainRates;
+  // Each lane's DraftTreeText and tokens, of one size a lane.
+  metal::MetalBuffer texts;
   // Each lane's tree from row lane x SPLASH_TARGET_VERIFY_ROWS, best row first (DraftTreeParams).
   metal::MetalBuffer treeTokens;
   metal::MetalBuffer trees;

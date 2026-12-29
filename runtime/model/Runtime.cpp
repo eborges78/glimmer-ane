@@ -2319,10 +2319,10 @@ struct Runtime::Impl {
         d(DecodeTensor::Logits),          d(DecodeTensor::TopPartialIds),   d(DecodeTensor::TopPartialValues),
         d(DecodeTensor::Candidates),      d(DecodeTensor::Unary),
         draftRows(DecodeTensor::SelectorHidden, lanes),
-        d(DecodeTensor::ChainTokens),     d(DecodeTensor::ChainRates),      d(DecodeTensor::DraftTreeTokens),
-        d(DecodeTensor::DraftTrees),      d(DecodeTensor::DraftTreeScores), d(DecodeTensor::DraftTreeSizes),
-        d(DecodeTensor::DraftTreeCaps),   d(DecodeTensor::InputTokens),     d(DecodeTensor::TreeRows),
-        d(DecodeTensor::LaneLayout)};
+        d(DecodeTensor::ChainTokens),     d(DecodeTensor::ChainRates),      d(DecodeTensor::Texts),
+        d(DecodeTensor::DraftTreeTokens), d(DecodeTensor::DraftTrees),      d(DecodeTensor::DraftTreeScores),
+        d(DecodeTensor::DraftTreeSizes),  d(DecodeTensor::DraftTreeCaps),   d(DecodeTensor::InputTokens),
+        d(DecodeTensor::TreeRows),        d(DecodeTensor::LaneLayout)};
     if (!drafted) {
       if (layers == DraftLayers::Run)
         encodeDraftPositions(graph, lanes);
@@ -2331,6 +2331,9 @@ struct Runtime::Impl {
     } else {
       const DFlashDecodeBuffers buffers = draftDecodeBuffers(entries);
       const DFlashDraftStep draft = draftModel.step(std::span(tokens).first(lanes), std::span(trees).first(lanes));
+      for (uint32_t lane = 0; lane < lanes; ++lane)
+        if (trees[lane].children && trees[lane].depth >= draftModel.blockRows(lanes))
+          writeText(*entries[lane], lane);
       if (layers == DraftLayers::Run) {
         encodeDraftInputs(graph, lanes);
         const MetalBuffer lengths = decodeArena->get(0, DecodeTensor::DraftAttentionLengths);
@@ -2490,6 +2493,21 @@ struct Runtime::Impl {
     return chances;
   }
 
+  // The text the selector copies from past the draft's positions, which it reads for a deeper tree alone.
+  void writeText(const Request &entry, uint32_t lane) const {
+    const std::span<const uint32_t> tokens = entry.lookup.tokens();
+    const MetalBuffer buffer = decodeArena->get(lane, DecodeTensor::Texts);
+    auto *text = contents<DraftTreeText>(buffer, "text");
+    if (buffer.sizeBytes() < sizeof(DraftTreeText) + tokens.size_bytes())
+      throw std::logic_error("a lane's text exceeds its context");
+    text->tokens = static_cast<uint32_t>(tokens.size());
+    for (uint32_t length = 0; length < SPLASH_TREE_MATCH_LENGTHS; ++length)
+      for (uint32_t at = 0; at < SPLASH_TREE_CHAIN_TOKENS; ++at)
+        text->rates[length][at] = lookupAcceptance.rate(samplingEnabled(entry), std::max(3U, 2U << length), at,
+                                                        LookupAgreement::Unknown);
+    std::ranges::copy(tokens, reinterpret_cast<uint32_t *>(text + 1));
+  }
+
   // Proposes the tokens that followed the latest earlier occurrence of the lane's last tokens. The host's chances
   // cannot know whether the draft agrees; the selector reads the rate of each agreement.
   LaneProposals proposeLookup(Request &entry, uint32_t lane, uint32_t depth) {
@@ -2561,9 +2579,10 @@ struct Runtime::Impl {
       parent = row;
     }
     Request::Chances &kept = entry.chances.emplace();
+    // A copy past the draft's path is, like the rows the chain joined, what the next chain likely goes on with.
     for (uint32_t row = 1; row < size; ++row)
-      if (drafted(row))
-        (chained >> row & 1U ? kept.joined : kept.draft).push_back(scores[2 * row + 1]);
+      if (const bool joined = chained >> row & 1U; !joined || drafted(row))
+        (joined || !drafted(row) ? kept.joined : kept.draft).push_back(scores[2 * row + 1]);
     std::ranges::sort(kept.draft, std::greater<>());
     std::ranges::sort(kept.joined, std::greater<>());
   }

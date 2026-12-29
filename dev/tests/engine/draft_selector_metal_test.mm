@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -54,6 +55,8 @@ constexpr uint32_t kBlock = SPLASH_TARGET_VERIFY_ROWS;
 constexpr uint32_t kChain = SPLASH_TREE_CHAIN_TOKENS;
 constexpr uint32_t kAgreements = SPLASH_TREE_AGREEMENTS;
 constexpr uint32_t kChildren = SPLASH_TREE_CHILDREN;
+// The most tokens of a lane's text here.
+constexpr uint32_t kText = 600;
 constexpr uint32_t kMostShards = SPLASH_DRAFT_SAMPLING_MOST_SHARDS;
 constexpr std::array<uint32_t, 5> kShardCounts{2, 4, 8, 16, kMostShards};
 constexpr uint32_t kShards = 8;
@@ -147,6 +150,12 @@ std::vector<uint32_t> referenceTop16(const float *row, uint32_t vocabulary) {
   return order;
 }
 
+// A lane's text, its anchor last, and its copies' rates by the occurrence's length and the token's place.
+struct Text final {
+  std::vector<uint32_t> tokens;
+  std::array<std::array<float, kChain>, SPLASH_TREE_MATCH_LENGTHS> rates{};
+};
+
 // Each lane's tree lies at lane x kBlock.
 struct Fixture final {
   uint32_t vocabulary = 0;
@@ -191,6 +200,13 @@ struct Fixture final {
   [[nodiscard]] float *chainRates(uint32_t lane) const {
     return static_cast<float *>(buffers.chainRates.contents()) + uint64_t{lane} * kChain * kAgreements;
   }
+  void write(uint32_t lane, const Text &text) const {
+    auto *at = reinterpret_cast<DraftTreeText *>(static_cast<uint32_t *>(buffers.texts.contents()) +
+                                                 uint64_t{lane} * (sizeof(DraftTreeText) / 4 + kText));
+    at->tokens = uint32_t(text.tokens.size());
+    std::memcpy(at->rates, text.rates.data(), sizeof(at->rates));
+    std::ranges::copy(text.tokens, reinterpret_cast<uint32_t *>(at + 1));
+  }
 };
 
 // A larger `edgeScale` lets an edge move a candidate more; `pad` columns at +infinity must never be read.
@@ -219,6 +235,7 @@ Fixture makeFixture(MetalBackend &backend, uint32_t vocabulary, uint32_t lanes, 
                randomBfloat(backend, uint64_t{rows} * kRank, random, edgeScale),
                allocate(backend, uint64_t{lanes} * kChain * sizeof(uint32_t)),
                allocate(backend, uint64_t{lanes} * kChain * kAgreements * sizeof(float)),
+               allocate(backend, uint64_t{lanes} * (sizeof(DraftTreeText) + kText * sizeof(uint32_t))),
                allocate(backend, uint64_t{lanes} * kBlock * sizeof(uint32_t)),
                allocate(backend, uint64_t{lanes} * kBlock * sizeof(TreeRow)),
                allocate(backend, uint64_t{lanes} * kBlock * 2 * sizeof(float)),
@@ -295,7 +312,62 @@ uint32_t agreement(const Lattice &l, uint32_t token, uint32_t depth) {
   return std::find(l.ids[depth].begin(), l.ids[depth].end(), token) != l.ids[depth].end() ? 1 : 2;
 }
 
-// q is -1 for a row a host chain token made.
+// The draft's likeliest path.
+std::vector<uint32_t> likeliestPath(const Lattice &l) {
+  std::vector<uint32_t> path;
+  for (uint32_t position = 0, predecessor = 0; position < kPositions; ++position) {
+    predecessor = l.ranked[position][predecessor][0];
+    path.push_back(l.ids[position][predecessor]);
+  }
+  return path;
+}
+
+struct Copy final {
+  uint32_t length = 0;
+  std::vector<uint32_t> tokens;
+};
+
+// What followed the longest, then latest, occurrence in `text` of its end with `path`.
+Copy copyOf(const std::vector<uint32_t> &text, const std::vector<uint32_t> &path) {
+  std::vector<uint32_t> whole = text;
+  whole.insert(whole.end(), path.begin(), path.end());
+  Copy copy;
+  for (uint32_t end = 0; end + 1 < text.size(); ++end) {
+    uint32_t length = 0;
+    while (length <= end && length < SPLASH_TREE_LONGEST_MATCH &&
+           whole[end - length] == whole[whole.size() - 1 - length])
+      ++length;
+    if (length >= SPLASH_TREE_MINIMUM_MATCH && length >= copy.length)
+      copy = {length, std::vector<uint32_t>(text.begin() + end + 1, text.end())};
+  }
+  return copy;
+}
+
+// A text that ends with the lane's anchor and holds three runs of its end with the draft's likeliest path, two of one
+// length.
+Text textOf(Random &random, uint32_t vocabulary, uint32_t anchor, const std::vector<uint32_t> &path) {
+  Text text;
+  for (auto &rates : text.rates)
+    for (float &rate : rates)
+      rate = 0.5F + 0.24F * (random.unit() + 1.0F);
+  text.tokens.resize(1 + random.next() % kText);
+  for (uint32_t &token : text.tokens)
+    token = random.next() % vocabulary;
+  text.tokens.back() = anchor;
+  std::vector<uint32_t> whole = text.tokens;
+  whole.insert(whole.end(), path.begin(), path.end());
+  uint32_t length = 0;
+  for (uint32_t run = 0; run < 3; ++run) {
+    length = run == 2 ? length : 1 + random.next() % (run ? 80 : 12);
+    if (text.tokens.size() <= length + 100)
+      continue;
+    const uint32_t at = random.next() % (text.tokens.size() - length - 100);
+    std::copy(whole.end() - length, whole.end(), text.tokens.begin() + at);
+  }
+  return text;
+}
+
+// q is -1 for a row a chain token made.
 struct Node final {
   std::vector<uint32_t> path;
   uint32_t parent = 0;
@@ -307,7 +379,7 @@ struct Node final {
 
 // None when scores lie too close for float sums to order, and the caller draws other data.
 std::optional<std::vector<Node>> referenceTree(const Lattice &l, const DraftTreeLane &lane, const Chain &chain,
-                                               const StopTokens &stops = {}) {
+                                               const StopTokens &stops = {}, const Text &text = {}) {
   struct Entry final {
     std::vector<uint32_t> path;
     double score;
@@ -352,6 +424,19 @@ std::optional<std::vector<Node>> referenceTree(const Lattice &l, const DraftTree
   for (uint32_t depth = 0; depth < lane.chain && depth < lane.depth; ++depth) {
     score *= chain.rates[depth][agreement(l, chain.tokens[depth], depth)];
     entries.push_back({std::vector<uint32_t>(chain.tokens.begin(), chain.tokens.begin() + depth + 1), score, true});
+  }
+  // Past the draft's positions its likeliest path goes on with the chain where that holds it, else with a copy.
+  path = likeliestPath(l);
+  const auto drawn = std::ranges::find_if(entries, [&](const Entry &e) { return !e.chain && e.path == path; });
+  if (drawn != entries.end() &&
+      !(lane.chain > kPositions && std::equal(path.begin(), path.end(), chain.tokens.begin()))) {
+    const Copy copy = copyOf(text.tokens, path);
+    score = drawn->score;
+    for (uint32_t at = 0; at < copy.tokens.size() && kPositions + at < lane.depth; ++at) {
+      path.push_back(copy.tokens[at]);
+      score *= text.rates[std::min(uint32_t(std::bit_width(copy.length)) - 2, SPLASH_TREE_MATCH_LENGTHS - 1)][at];
+      entries.push_back({path, score, true});
+    }
   }
   std::stable_sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) { return a.score > b.score; });
 
@@ -521,31 +606,35 @@ void chainCase(MetalBackend &backend, uint32_t vocabulary, uint32_t lanes, uint3
   }
 }
 
-// Chains copy the draft's likeliest path, turn to other candidates or unheld tokens, and run past its positions.
+// Chains copy the draft's likeliest path, turn to other candidates or unheld tokens, and run past its positions, as
+// the copies of the lanes' texts do.
 void treesMatchTheReference(MetalBackend &backend, float softcap) {
   constexpr uint32_t vocabulary = 1003;
   const std::array patterns{Pattern::Peaked};
   const size_t counts = checkedLanes(kLanes).size();
-  uint32_t checked = 0, drawn = 0;
+  uint32_t checked = 0, drawn = 0, copied = 0;
   for (uint32_t trial = 0; checked < 48 || trial < counts; ++trial) {
     require(trial < 400, "the reference found too few unambiguous trees");
     Random random(0x74726565 + trial);
     const uint32_t lanes = lanesOf(trial);
     const Fixture f = makeFixture(backend, vocabulary, lanes, random, patterns, 0.4F);
     const DraftSelector selector(vocabulary);
-    DraftCalibration calibrated;
-    calibrated.slope = 0.7F;
-    for (uint32_t position = 0; position < calibrated.intercepts.size(); ++position)
-      calibrated.intercepts[position] = -0.15F * float(position);
+    // Without a calibration, below its q, and sure enough to reach the draft's last position.
+    std::array<DraftCalibration, 3> calibrations;
+    calibrations[1].slope = 0.7F;
+    for (uint32_t position = 0; position < calibrations[1].intercepts.size(); ++position)
+      calibrations[1].intercepts[position] = -0.15F * float(position);
+    calibrations[2].intercepts.fill(3.0F);
     std::vector<DraftTreeLane> trees;
     std::vector<Chain> chains(lanes);
+    std::vector<Text> texts(lanes);
     for (uint32_t lane = 0; lane < lanes; ++lane) {
       const uint32_t children = childrenOf(trial + lane);
       const uint32_t depth = (trial + lane) % 4 == 3 ? 2 + (trial + lane) % 3 : kBlock - 1;
       const uint32_t chain = (trial + lane) % 3 == 0 ? 0 : 1 + random.next() % kChain;
       const float temperature = std::array{0.0F, 0.7F, 1.0F}[(trial / 2 + lane) % 3];
       trees.push_back({random.next() % vocabulary, depth, chain, children,
-                       (trial + lane) % 2 ? calibrated : DraftCalibration{}, temperature,
+                       calibrations[(trial + lane) % 3], temperature,
                        uint64_t{random.next()} << 32 | random.next()});
       chains[lane].tokens.resize(kChain);
       chains[lane].rates.resize(kChain);
@@ -559,16 +648,19 @@ void treesMatchTheReference(MetalBackend &backend, float softcap) {
     run(backend, selector, f, trees, softcap);
     for (uint32_t lane = 0; lane < lanes; ++lane) {
       const Lattice l = latticeOf(f, lane, softcap, trees[lane]);
-      // The likeliest path for `copied` tokens, its second candidate once, then random tokens.
-      const uint32_t copied = random.next() % 4;
+      if ((trial + lane) % 4)
+        texts[lane] = textOf(random, vocabulary, trees[lane].anchor, likeliestPath(l));
+      f.write(lane, texts[lane]);
+      // The likeliest path for `shared` tokens, its second candidate once, then random tokens.
+      const uint32_t shared = random.next() % 4;
       uint32_t predecessor = 0;
-      for (uint32_t d = 0; d < copied && d < kPositions; ++d) {
+      for (uint32_t d = 0; d < shared && d < kPositions; ++d) {
         const uint32_t index = l.ranked[d][predecessor][0];
         chains[lane].tokens[d] = l.ids[d][index];
         predecessor = index;
       }
-      if (copied < kPositions)
-        chains[lane].tokens[copied] = l.ids[copied][l.ranked[copied][predecessor][1]];
+      if (shared < kPositions)
+        chains[lane].tokens[shared] = l.ids[shared][l.ranked[shared][predecessor][1]];
       std::copy(chains[lane].tokens.begin(), chains[lane].tokens.end(), f.chainTokens(lane));
       for (uint32_t d = 0; d < kChain; ++d)
         std::copy(chains[lane].rates[d].begin(), chains[lane].rates[d].end(), f.chainRates(lane) + d * kAgreements);
@@ -576,16 +668,22 @@ void treesMatchTheReference(MetalBackend &backend, float softcap) {
     run(backend, selector, f, trees, softcap);
     for (uint32_t lane = 0; lane < lanes; ++lane) {
       ++drawn;
-      const auto reference = referenceTree(latticeOf(f, lane, softcap, trees[lane]), trees[lane], chains[lane]);
+      const auto reference =
+          referenceTree(latticeOf(f, lane, softcap, trees[lane]), trees[lane], chains[lane], {}, texts[lane]);
       if (!reference)
         continue;
       ++checked;
+      for (const Node &node : *reference)
+        copied += node.path.size() > kPositions &&
+                  !std::equal(node.path.begin(), node.path.end(), chains[lane].tokens.begin());
       requireTree(f, lane, trees[lane].anchor, *reference,
                   "tree trial " + std::to_string(trial) + " lane " + std::to_string(lane) + " softcap " +
                       std::to_string(softcap));
     }
   }
   require(checked * 4 >= drawn * 3, "most trees were too ambiguous to check");
+  require(copied > 0 || kPositions == kBlock - 1, "no tree copied a row from its lane's text");
+  std::cout << "PASS " << checked << " trees with " << copied << " rows copied from texts\n";
 }
 
 // No tree takes a stop token's row or grows under one.
@@ -1196,6 +1294,7 @@ void bufferExtents(MetalBackend &backend) {
            {&DraftSelectorBuffers::selectorHidden, uint64_t{lanes} * kPositions * kRank * 2, 2, "draft selector hidden"},
            {&DraftSelectorBuffers::chainTokens, uint64_t{lanes} * kChain * 4, 4, "draft tree chain token"},
            {&DraftSelectorBuffers::chainRates, uint64_t{lanes} * kChain * kAgreements * 4, 4, "draft tree chain rate"},
+           {&DraftSelectorBuffers::texts, uint64_t{lanes} * (sizeof(DraftTreeText) + 4), 4, "draft tree text"},
            {&DraftSelectorBuffers::treeTokens, rows * 4, 4, "draft tree token"},
            {&DraftSelectorBuffers::trees, rows * sizeof(TreeRow), sizeof(TreeRow), "draft tree row"},
            {&DraftSelectorBuffers::treeScores, rows * 8, 4, "draft tree score"},

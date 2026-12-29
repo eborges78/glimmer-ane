@@ -156,6 +156,18 @@ static_assert(sizeof(SelectorBatchParams) == 20 + 20 * SPLASH_DRAFT_TOKEN_RUNS +
 #define SPLASH_TREE_AGREEMENTS 4u
 // The most children of a draft row.
 #define SPLASH_TREE_CHILDREN 4u
+// The tokens a copy's occurrence shares with the text's end, and the lengths told apart: 3, 4-7, 8-15, ... and 64.
+#define SPLASH_TREE_MINIMUM_MATCH 3u
+#define SPLASH_TREE_LONGEST_MATCH 64u
+#define SPLASH_TREE_MATCH_LENGTHS 6u
+
+// A lane's text: this, then its tokens, the anchor last. Past the draft's positions its likeliest path goes on with the
+// tokens that followed the longest, then latest, occurrence of the text's end with that path.
+struct DraftTreeText {
+  uint32_t tokens; // 0: none
+  // A copied token's estimate, by the occurrence's length and the token's place in the copy.
+  float rates[SPLASH_TREE_MATCH_LENGTHS][SPLASH_TREE_CHAIN_TOKENS];
+};
 
 // Grows trees best first by the product of step estimates sigmoid(slope * logit(q) + intercept[min(p, 6)]), a parent's
 // children, its likeliest candidates, adding up to at most its own. Past temperature 0, q weighs in the target's noise.
@@ -166,6 +178,7 @@ struct DraftTreeParams {
   uint32_t chain[SPLASH_MAXIMUM_BATCH_WIDTH];
   uint32_t children[SPLASH_MAXIMUM_BATCH_WIDTH];
   uint32_t lanes;
+  uint32_t text_words; // of a lane's DraftTreeText and tokens
   float softcap; // 0: none
   uint32_t stop_tokens[SPLASH_STOP_TOKENS];
   float slope[SPLASH_MAXIMUM_BATCH_WIDTH];
@@ -175,7 +188,7 @@ struct DraftTreeParams {
 };
 
 static_assert(sizeof(DraftTreeParams) ==
-                  12 + 4 * SPLASH_STOP_TOKENS + (32 + 4 * SPLASH_DRAFT_PROPOSAL_TOKENS) * SPLASH_MAXIMUM_BATCH_WIDTH,
+                  16 + 4 * SPLASH_STOP_TOKENS + (32 + 4 * SPLASH_DRAFT_PROPOSAL_TOKENS) * SPLASH_MAXIMUM_BATCH_WIDTH,
               "Draft tree parameters are the same size on both sides");
 
 // Rows go to the anchors, then to the largest estimates of all trees.

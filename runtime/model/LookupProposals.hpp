@@ -1,6 +1,7 @@
 #pragma once
 
 // Prompt lookup: what followed an earlier occurrence of a request's latest tokens is proposed beside the draft's.
+#include "metal/abi/Sampling.h"
 #include "ops/LaneRows.hpp"
 
 #include <array>
@@ -13,9 +14,9 @@ namespace splash::model {
 // The latest earlier occurrence of the tokens' longest suffix, in a compressed trie of the reversed last tokens.
 class LookupIndex final {
 public:
-  static constexpr uint32_t kMinimumMatch = 3;
+  static constexpr uint32_t kMinimumMatch = SPLASH_TREE_MINIMUM_MATCH;
   // Bounds the trie's depth even on a run of one token.
-  static constexpr uint32_t kLongestMatch = 64;
+  static constexpr uint32_t kLongestMatch = SPLASH_TREE_LONGEST_MATCH;
 
   struct Match final {
     // 0 without a match.
@@ -76,7 +77,7 @@ enum class LookupAgreement : uint8_t {
 class LookupAcceptance final {
 public:
   // Lengths 3, 4-7, 8-15, 16-31, 32-63 and 64; depths 0, 1, 2-3, 4-7, 8-15 and 16 or more.
-  static constexpr uint32_t kLengthBuckets = 6;
+  static constexpr uint32_t kLengthBuckets = SPLASH_TREE_MATCH_LENGTHS;
   static constexpr uint32_t kDepthBuckets = 6;
   static constexpr uint32_t kAgreements = 4;
   using Table = std::array<std::array<std::array<float, kAgreements>, kDepthBuckets>, kLengthBuckets>;

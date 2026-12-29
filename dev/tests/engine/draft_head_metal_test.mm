@@ -122,6 +122,7 @@ Proposals run(MetalBackend &backend, const ops::ExecutionPlans &plans, const Dra
                                zeros(backend, uint64_t{count} * SPLASH_TREE_CHAIN_TOKENS * 4, "chain tokens"),
                                zeros(backend, uint64_t{count} * SPLASH_TREE_CHAIN_TOKENS * SPLASH_TREE_AGREEMENTS * 4,
                                      "chain rates"),
+                               zeros(backend, uint64_t{count} * (sizeof(DraftTreeText) + 4), "texts"),
                                zeros(backend, treeRows * 4, "tree tokens"),
                                zeros(backend, treeRows * sizeof(ops::TreeRow), "tree rows"),
                                zeros(backend, treeRows * 8, "tree scores"),

@@ -992,7 +992,8 @@ kernel void draft_select_edges(
 constant constexpr uint kTreeChildren = SPLASH_TREE_CHILDREN;
 constant constexpr uint kTreeRows = SPLASH_TARGET_VERIFY_ROWS;
 static_assert(kTreeRows <= 32, "a lane's rows fit its ancestors' masks");
-// An entry's info word: whether its token is a host chain's, its parent row, proposal position and candidate index.
+// An entry's info word: whether its token is a chain's, its parent row, proposal position and candidate index, which
+// of a chain is 1 past the draft's likeliest path (TreeCopy) and 0 in the host's.
 constant constexpr uint kTreeChain = 1u << 31;
 // A row pushes its draft children once and one chain entry.
 constant constexpr uint kTreeEntries = kTreeRows * (kTreeChildren + 1);
@@ -1022,13 +1023,22 @@ struct TreeEntries {
   uint open;
 };
 
-// A lane's tree as it grows. on_chain: the row's tokens from the anchor are the host chain's first ones.
+// The draft's likeliest path, and the occurrence it goes on from: its length << 24 | its last token's place in the
+// text.
+struct TreeCopy {
+  uint path[SPLASH_DRAFT_MOST_PROPOSAL_TOKENS];
+  atomic_uint match;
+};
+
+// A lane's tree as it grows. on_chain: the row's tokens from the anchor are the host chain's first ones; on_path: the
+// draft's likeliest path's.
 struct TreeRows {
   uint token[kTreeRows];
   uint ancestors[kTreeRows];
   ushort parent[kTreeRows];
   ushort depth[kTreeRows];
   bool on_chain[kTreeRows];
+  bool on_path[kTreeRows];
   float q[kTreeRows];
   float estimate[kTreeRows];
   float cap[kTreeRows];
@@ -1125,9 +1135,11 @@ kernel void draft_select_tree(
     device float2 *scores [[buffer(7)]],
     device uint *sizes [[buffer(8)]],
     device float *caps [[buffer(9)]],
-    constant DraftTreeParams &params [[buffer(10)]],
+    device const uint *texts [[buffer(10)]],
+    constant DraftTreeParams &params [[buffer(11)]],
     uint lane [[threadgroup_position_in_grid]],
     uint thread_index [[thread_index_in_threadgroup]],
+    uint threads [[threads_per_threadgroup]],
     uint simd_lane [[thread_index_in_simdgroup]],
     uint simd_group [[simdgroup_index_in_threadgroup]]) {
   const uint positions = params.positions;
@@ -1136,6 +1148,7 @@ kernel void draft_select_tree(
   threadgroup TreeLattice lattice;
   threadgroup TreeEntries entries;
   threadgroup TreeRows rows;
+  threadgroup TreeCopy copy;
 
   if (thread_index == 0)
     lattice.positions = positions;
@@ -1187,6 +1200,36 @@ kernel void draft_select_tree(
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
 
+  const uint deepest = params.depth[lane], chained = params.chain[lane];
+  device const uint *lane_text = texts + ulong(lane) * params.text_words;
+  device const DraftTreeText &source = *reinterpret_cast<device const DraftTreeText *>(lane_text);
+  device const uint *text = lane_text + sizeof(DraftTreeText) / sizeof(uint);
+  const uint held = deepest > positions && params.children[lane] ? source.tokens : 0;
+  if (held) {
+    if (thread_index == 0) {
+      uint predecessor = 0;
+      for (uint position = 0; position < positions; ++position) {
+        predecessor = lattice.likeliest[position][predecessor][0];
+        copy.path[position] = lattice.ids[position][predecessor];
+      }
+      atomic_store_explicit(&copy.match, 0, memory_order_relaxed);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    // Each thread's share of the places a token of the text follows.
+    uint longest = 0;
+    for (uint end = thread_index; end + 1 < held; end += threads) {
+      uint length = 0;
+      while (length <= end && length < SPLASH_TREE_LONGEST_MATCH &&
+             text[end - length] ==
+                 (length < positions ? copy.path[positions - 1 - length] : text[held - 1 - (length - positions)]))
+        ++length;
+      if (length >= SPLASH_TREE_MINIMUM_MATCH)
+        longest = max(longest, length << 24 | end);
+    }
+    atomic_fetch_max_explicit(&copy.match, longest, memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+
   constexpr uint Rows = SPLASH_TARGET_VERIFY_ROWS;
   static_assert(Rows <= 32, "a made row a lane");
   // The first simdgroup grows the tree; lane 0 alone writes, seen by the others past the simdgroup barrier.
@@ -1196,7 +1239,11 @@ kernel void draft_select_tree(
     device const float *rates = chain_rates + ulong(lane) *
                                                   SPLASH_TREE_CHAIN_TOKENS *
                                                   SPLASH_TREE_AGREEMENTS;
-    const uint deepest = params.depth[lane], chained = params.chain[lane];
+    // The copy's tokens lie past the draft's positions, up to depth `copied`.
+    const uint match = held ? atomic_load_explicit(&copy.match, memory_order_relaxed) : 0;
+    device const uint *follows = text + (match & 0xffffffu) + 1;
+    const uint copied = match ? min(deepest, positions + held - 1 - (match & 0xffffffu)) : 0;
+    device const float *copy_rates = source.rates[min(30 - clz(match >> 24), SPLASH_TREE_MATCH_LENGTHS - 1)];
     if (simd_lane == 0) {
       entries.size = 0;
       entries.open = 0;
@@ -1206,6 +1253,7 @@ kernel void draft_select_tree(
       rows.parent[0] = SPLASH_TREE_ROOT;
       rows.depth[0] = 0;
       rows.on_chain[0] = true;
+      rows.on_path[0] = copied > 0;
       rows.q[0] = 1.0f;
       rows.estimate[0] = 1.0f;
       rows.cap[0] = 1.0f;
@@ -1233,8 +1281,9 @@ kernel void draft_select_tree(
       const bool from_chain = (info & kTreeChain) != 0;
       const uint parent = (info >> 16) & 0x7fffu;
       const uint position = (info >> 8) & 0xffu, index = info & 0xffu;
-      const uint token =
-          from_chain ? chain[position] : lattice.ids[position][index];
+      const uint token = !from_chain ? lattice.ids[position][index]
+                         : index     ? follows[position - positions]
+                                     : chain[position];
       // A row of a stop token would add no token.
       if (stop_token(params.stop_tokens, token))
         continue;
@@ -1253,6 +1302,7 @@ kernel void draft_select_tree(
           rows.depth[row] = ushort(position + 1);
           rows.on_chain[row] = rows.on_chain[parent] && position < chained &&
                                token == chain[position];
+          rows.on_path[row] = rows.on_path[parent] && position < positions && token == copy.path[position];
           rows.estimate[row] = score;
         }
         // A draft step that joins a chain's row labels the draft's calibration like any draft row.
@@ -1267,8 +1317,10 @@ kernel void draft_select_tree(
           if (!from_chain && next < positions)
             tree_expand(lattice, entries, params, lane, row, next, index, score,
                         chain_child ? chain[next] : kNoChainToken, rate);
-          else if (from_chain && next < chained)
+          else if (from_chain && !index && next < chained)
             tree_push(entries, score * rate, tree_info(true, row, next, 0));
+          else if (next < copied && (from_chain ? index > 0 : rows.on_path[row] && !chain_child))
+            tree_push(entries, score * copy_rates[next - positions], tree_info(true, row, next, 1));
         }
       }
       simdgroup_barrier(mem_flags::mem_threadgroup);

@@ -602,6 +602,8 @@ enum class DecodeTensor : uint32_t {
   // Each lane's host chain of its tree, written by the host.
   ChainTokens,
   ChainRates,
+  // Each lane's DraftTreeText and tokens, written by the host.
+  Texts,
   // Each lane's thinking cutoff end tokens, written by the host as it encodes a selection.
   CutoffTokens,
   // Indexed by state lane: one table of kMaximumPageTableEntries entries per page of a block.

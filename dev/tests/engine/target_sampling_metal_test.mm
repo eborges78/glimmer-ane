@@ -2687,6 +2687,7 @@ void cyclesFollowTheTarget(MetalBackend &backend, const SamplingPolicy &policy, 
   trees.chainTokens = allocate(backend, uint64_t{kLanes} * SPLASH_TREE_CHAIN_TOKENS * sizeof(uint32_t));
   trees.chainRates =
       allocate(backend, uint64_t{kLanes} * SPLASH_TREE_CHAIN_TOKENS * SPLASH_TREE_AGREEMENTS * sizeof(float));
+  trees.texts = allocate(backend, uint64_t{kLanes} * (sizeof(DraftTreeText) + sizeof(uint32_t)));
   trees.treeTokens = allocate(backend, uint64_t{kLanes} * kBlock * sizeof(uint32_t));
   trees.trees = allocate(backend, uint64_t{kLanes} * kBlock * sizeof(TreeRow));
   trees.treeScores = allocate(backend, uint64_t{kLanes} * kBlock * 2 * sizeof(float));
