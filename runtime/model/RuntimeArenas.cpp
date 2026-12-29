@@ -266,6 +266,7 @@ decodeTensorBytes(const RuntimeGeometry &geometry,
       bytesFor<uint16_t>(d * geometry.draft.intermediateSize));
   put(DecodeTensor::DraftFinalHidden,
       bytesFor<uint16_t>(d * geometry.draft.hiddenSize));
+  put(DecodeTensor::DraftHeadRanks, d * sizeof(GgufRankedRow));
   put(DecodeTensor::SelectorHidden,
       bytesFor<uint16_t>(d * geometry.draft.selectorRank));
   put(DecodeTensor::Candidates, selectorWorkspace.candidatesBytes);

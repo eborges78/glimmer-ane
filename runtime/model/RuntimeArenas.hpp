@@ -584,6 +584,8 @@ enum class DecodeTensor : uint32_t {
   DraftResidual,
   DraftIntermediate,
   DraftFinalHidden,
+  // GgufRankedRow a row.
+  DraftHeadRanks,
   SelectorHidden,
   Candidates,
   Unary,
@@ -652,6 +654,7 @@ constexpr uint32_t decodeTensorCount =
   case DecodeTensor::DraftResidual:
   case DecodeTensor::DraftIntermediate:
   case DecodeTensor::DraftFinalHidden:
+  case DecodeTensor::DraftHeadRanks:
   case DecodeTensor::SelectorHidden:
     return true;
   default:

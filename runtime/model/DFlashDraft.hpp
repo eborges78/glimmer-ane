@@ -135,6 +135,8 @@ struct DFlashDecodeBuffers final {
   metal::MetalBuffer intermediate;
   metal::MetalBuffer finalHidden;
   metal::MetalBuffer logits;
+  // GgufRankedRow a proposal row, for a head read in two steps.
+  metal::MetalBuffer headRanks;
   metal::MetalBuffer selectorHidden;
   metal::MetalBuffer queryKeys;
   metal::MetalBuffer queryValues;

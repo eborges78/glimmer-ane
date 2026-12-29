@@ -324,19 +324,24 @@ void DFlashDraft::addHead(metal::CommandGraph &graph, const DFlashDecodeBuffers 
   // The head is the target's weights, so it runs on the target's plans of a decode step, as its scratch is sized. The
   // selector reuses the table the head leaves when the layouts match.
   const ops::Linear &target = operators_.decodeLinear();
+  // The selector reads a row's greatest logits alone, which a ranked head computes as a whole one does.
+  const bool ranked = buffers.headRanks && vocabularies_.size() == 1 && vocabularies_.front().head.ranks(rows);
   ops::PreparedInput prepared = ops::Normalization::addRms(
       graph, buffers.normalized, weights_.finalNorm, buffers.finalHidden, layout.hiddenSize, rows, scratch,
-      target.plan(vocabularies_.front().head, rows).input());
+      ranked ? ops::LinearInput::Plain : target.plan(vocabularies_.front().head, rows).input());
   // The softcap waits for the selector's edges (addSelection).
   uint64_t first = 0;
   for (size_t index = 0; index < vocabularies_.size() && step.holding[index]; ++index) {
     const uint64_t floats = logitFloats(step, index);
     const ops::Projection &head = vocabularies_[index].head;
-    prepared = target.add(graph,
-                          {.input = buffers.finalHidden,
-                           .output = backend_.view(buffers.logits, first * sizeof(float), floats * sizeof(float)),
-                           .scratch = scratch, .prepared = prepared},
-                          head, target.plan(head, step.holding[index] * proposals));
+    const ops::LinearBuffers bound{
+        .input = buffers.finalHidden,
+        .output = backend_.view(buffers.logits, first * sizeof(float), floats * sizeof(float)),
+        .scratch = scratch, .prepared = prepared};
+    if (ranked)
+      target.addRankedHead(graph, bound, head, rows, {buffers.headRanks, SPLASH_DRAFT_CANDIDATES, finish_.tokens});
+    else
+      prepared = target.add(graph, bound, head, target.plan(head, step.holding[index] * proposals));
     first += floats;
     // The first block holds every lane's rows, so a table it prepares holds every later block's.
     if (!index)

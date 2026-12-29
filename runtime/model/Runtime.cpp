@@ -2223,6 +2223,7 @@ struct Runtime::Impl {
     buffers.intermediate = d(DecodeTensor::DraftIntermediate);
     buffers.finalHidden = d(DecodeTensor::DraftFinalHidden);
     buffers.logits = d(DecodeTensor::Logits);
+    buffers.headRanks = d(DecodeTensor::DraftHeadRanks);
     buffers.selectorHidden = d(DecodeTensor::SelectorHidden);
     buffers.queryKeys = d(DecodeTensor::DraftQueryKeys);
     buffers.queryValues = d(DecodeTensor::DraftQueryValues);
