@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 356" width="880" height="356" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" role="img" aria-label="Reply speed: 3-bit, Neural Engine 38, 4-bit, GPU 37, 3-bit, GPU 48; Power the engine adds: 3-bit, Neural Engine 27, 4-bit, GPU 36, 3-bit, GPU 46; Energy a token: 3-bit, Neural Engine 0.83, 4-bit, GPU 1.11, 3-bit, GPU 1.20; Fan: 3-bit, Neural Engine 3,050, 4-bit, GPU 4,010, 3-bit, GPU 6,440"><rect width="880" height="356" rx="8" fill="#191919"/>
+<text x="28" y="30" font-size="15" font-weight="600" fill="#efefef">Reply speed</text><text x="28" y="49" font-size="12" fill="#9c9c9c">tokens/s, higher is better</text>
+<line x1="168" x2="168" y1="62" y2="152" stroke="#474747"/>
+<text x="158" y="81" font-size="12.5" text-anchor="end" fill="#efefef" font-weight="600">3-bit, Neural Engine</text><path d="M168 67h148.4q4 0 4 4v12q0 4 -4 4h-148.4z" fill="#338ced"/><text x="328.4" y="82" font-size="13" fill="#efefef" font-weight="600">38</text>
+<text x="158" y="111" font-size="12.5" text-anchor="end" fill="#9c9c9c">4-bit, GPU</text><path d="M168 97h143.2q4 0 4 4v12q0 4 -4 4h-143.2z" fill="#5e5e5e"/><text x="323.2" y="112" font-size="13" fill="#efefef">37</text>
+<text x="158" y="141" font-size="12.5" text-anchor="end" fill="#9c9c9c">3-bit, GPU</text><path d="M168 127h186.4q4 0 4 4v12q0 4 -4 4h-186.4z" fill="#5e5e5e"/><text x="366.4" y="142" font-size="13" fill="#efefef">48</text>
+<text x="456" y="30" font-size="15" font-weight="600" fill="#efefef">Power the engine adds</text><text x="456" y="49" font-size="12" fill="#9c9c9c">W, lower is better</text>
+<line x1="596" x2="596" y1="62" y2="152" stroke="#474747"/>
+<text x="586" y="81" font-size="12.5" text-anchor="end" fill="#efefef" font-weight="600">3-bit, Neural Engine</text><path d="M596 67h103.2q4 0 4 4v12q0 4 -4 4h-103.2z" fill="#338ced"/><text x="711.2" y="82" font-size="13" fill="#efefef" font-weight="600">27</text>
+<text x="586" y="111" font-size="12.5" text-anchor="end" fill="#9c9c9c">4-bit, GPU</text><path d="M596 97h138.0q4 0 4 4v12q0 4 -4 4h-138.0z" fill="#5e5e5e"/><text x="746.0" y="112" font-size="13" fill="#efefef">36</text>
+<text x="586" y="141" font-size="12.5" text-anchor="end" fill="#9c9c9c">3-bit, GPU</text><path d="M596 127h180.0q4 0 4 4v12q0 4 -4 4h-180.0z" fill="#5e5e5e"/><text x="788.0" y="142" font-size="13" fill="#efefef">46</text>
+<text x="28" y="198" font-size="15" font-weight="600" fill="#efefef">Energy a token</text><text x="28" y="217" font-size="12" fill="#9c9c9c">J, reading included, lower is better</text>
+<line x1="168" x2="168" y1="230" y2="320" stroke="#474747"/>
+<text x="158" y="249" font-size="12.5" text-anchor="end" fill="#efefef" font-weight="600">3-bit, Neural Engine</text><path d="M168 235h123.7q4 0 4 4v12q0 4 -4 4h-123.7z" fill="#338ced"/><text x="303.7" y="250" font-size="13" fill="#efefef" font-weight="600">0.83</text>
+<text x="158" y="279" font-size="12.5" text-anchor="end" fill="#9c9c9c">4-bit, GPU</text><path d="M168 265h166.8q4 0 4 4v12q0 4 -4 4h-166.8z" fill="#5e5e5e"/><text x="346.8" y="280" font-size="13" fill="#efefef">1.11</text>
+<text x="158" y="309" font-size="12.5" text-anchor="end" fill="#9c9c9c">3-bit, GPU</text><path d="M168 295h180.6q4 0 4 4v12q0 4 -4 4h-180.6z" fill="#5e5e5e"/><text x="360.6" y="310" font-size="13" fill="#efefef">1.20</text>
+<text x="456" y="198" font-size="15" font-weight="600" fill="#efefef">Fan</text><text x="456" y="217" font-size="12" fill="#9c9c9c">rpm, lower is better</text>
+<line x1="596" x2="596" y1="230" y2="320" stroke="#474747"/>
+<text x="586" y="249" font-size="12.5" text-anchor="end" fill="#efefef" font-weight="600">3-bit, Neural Engine</text><path d="M596 235h83.1q4 0 4 4v12q0 4 -4 4h-83.1z" fill="#338ced"/><text x="691.1" y="250" font-size="13" fill="#efefef" font-weight="600">3,050</text>
+<text x="586" y="279" font-size="12.5" text-anchor="end" fill="#9c9c9c">4-bit, GPU</text><path d="M596 265h110.6q4 0 4 4v12q0 4 -4 4h-110.6z" fill="#5e5e5e"/><text x="718.6" y="280" font-size="13" fill="#efefef">4,010</text>
+<text x="586" y="309" font-size="12.5" text-anchor="end" fill="#9c9c9c">3-bit, GPU</text><path d="M596 295h180.0q4 0 4 4v12q0 4 -4 4h-180.0z" fill="#5e5e5e"/><text x="788.0" y="310" font-size="13" fill="#efefef">6,440</text>
+</svg>
