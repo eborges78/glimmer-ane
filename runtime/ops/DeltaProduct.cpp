@@ -161,7 +161,7 @@ PreparedInput DeltaProduct::addDecode(metal::CommandGraph &graph, const DeltaPro
   for (uint32_t lane = 0; lane < lanes; ++lane) {
     const uint32_t path = buffers.pendingPaths[lane];
     // A pending path starts with a step's anchor.
-    if ((path && !(path & 1)) || path >> SPLASH_TARGET_VERIFY_ROWS)
+    if ((path && !(path & 1)) || uint64_t{path} >> SPLASH_TARGET_VERIFY_ROWS)
       throw std::invalid_argument("invalid delta product decode tape");
     params.pending_path[lane] = path;
   }

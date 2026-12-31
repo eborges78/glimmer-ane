@@ -179,7 +179,7 @@ static_assert([] {
   const auto reads = [&](uint32_t id, uint32_t block) { return nano.draftLayer(id) == block; };
   return kNemoChonkNano.valid() && nano.gdnLayerCount() == 32 && nano.attentionLayerCount() == 8 &&
          nano.moeBlock(39) == 28 && nano.deltaProduct.packedWidth == 18'560 &&
-         nano.gdnStateLayout().tapeLayerBytes == 989'184 && nano.draftLayers() == 72 && reads(5, 3) && reads(21, 12) &&
+         nano.gdnStateLayout().tapeLayerBytes == SPLASH_TARGET_VERIFY_ROWS * 61'824 && nano.draftLayers() == 72 && reads(5, 3) && reads(21, 12) &&
          reads(39, 22) && reads(57, 32) && reads(72, 40) && !nano.draftLayer(6);
 }());
 
