@@ -16,7 +16,8 @@ from .local import prepare_local_model
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF"
 GGUF = "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf"
-PROJECTOR = "mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf"
+VISION = "meta-models/Muse-Glimmer-1.5-30B-GGUF"
+PROJECTOR = "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf"
 LAYERS = "eborges78/glimmer-ane"
 SERVER = {
     "--model": "local/glimmer-ane",
@@ -31,7 +32,7 @@ def prepare(directory: Path, images: bool) -> Path:
     """The directory the server loads. The files stay plain ones: the Neural Engine's service opens the programs itself."""
     gguf = hf_hub_download(TARGET, GGUF, local_dir=directory)
     projector = (
-        hf_hub_download(TARGET, PROJECTOR, local_dir=directory) if images else None
+        hf_hub_download(VISION, PROJECTOR, local_dir=directory) if images else None
     )
     snapshot_download(
         LAYERS, local_dir=directory, allow_patterns=["neural-layers/*", "draft/*"]

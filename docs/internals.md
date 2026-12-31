@@ -1050,12 +1050,13 @@ The Neural Engine can hold the layers of a Muse Glimmer GGUF whole
 (`runtime/ops/NeuralLayers.cpp`): every matrix of them is a constant of its
 programs, prompts and decode steps alike run there, and the GPU keeps no copy.
 Of the target the GPU keeps the embedding, the norms of queries and keys, the
-K/V, the attention of the layers without a window, the final norm and the
-heads; it also runs the draft. On a 12-core M6 with 32 GB a decode cycle of 16
+K/V, the final norm and the heads, and the attention: every layer's for a prompt
+or for several lanes, and only that of the layers without a window for a decode
+step of one lane. It also runs the draft. On a 12-core M6 with 32 GB a decode cycle of 16
 rows takes 101 ms instead of the GPU's 90. Ten minutes of coding prompts without
 a break decode 56 tokens/s instead of 61, at 30 W, the whole Mac's, instead of
-51, and its fan at 3,000 rpm instead of 6,600. A cycle of 32 rows takes 110 ms,
-so build with `VERIFY_ROWS=32`: the tokens it may add outweigh that in most
+51, and its fan at 3,000 rpm instead of 6,600. A cycle of 32 rows takes a tenth
+longer, so build with `VERIFY_ROWS=32`: the tokens it may add outweigh that in most
 cycles. Both read the weights at what the memory gives, so other work that reads
 it slows them alike: 30 GB/s of it, by 15%.
 
@@ -1077,7 +1078,7 @@ Neural Engine multiplies twice as fast as fp16: a slice of 64 prompt rows takes
 - It keeps two copies of a matrix's weights unless every function that reads
   them multiplies in the same types, joins the outputs from halves and takes at
   most 64 rows. A program's functions (a prompt's slice of 64 rows, its tail of
-  16, and decode steps of 16 and 32) then share one, 9.3 GB in all.
+  16, and decode steps of 16 and 32) then share one, 9.6 GB in all.
 - An 8-bit input is a row over its largest value. A few channels of the
   residual stream are tens of times larger than the rest, which would leave the
   others few steps: those are repeated, each copy with its share of the value.
@@ -1124,12 +1125,13 @@ them.
 ### The conversion
 
 `neural_layers.py` reads tables, indices and scales (`--help` tells their
-layout), which a fit to the release's INT4 weights leaves, and the calibration's
+layout), which a fit to the model's 8-bit GGUF leaves, and the calibration's
 largest values. The fit moves the error of a weight's rounding to the inputs its
 texts lack, so they must hold what the programs will read: fitted to 104 texts
 of 1,024 tokens, the programs closed one tool call in twenty wrongly, most of
 them past 25,000 tokens of context; with 14 agent sessions of 5,000 to 24,281
-tokens among the texts, one in 194. On 8,400 tokens of a session the fit has not
+tokens among the texts, one in 194. These counts and the next ones are of
+earlier fits, made the same way to the release's INT4 weights. On 8,400 tokens of a session the fit has not
 seen, an emulation of the programs lies at a KL divergence of 0.171 from the
 INT4 weights, against 0.197 for the three-bit GGUF. Of the 1,796 tokens there
 that the INT4 weights predict by a margin over 6, a decode on the programs
