@@ -107,7 +107,8 @@ struct LoadedModel final {
   }
   [[nodiscard]] uint64_t unheldVisionBytes() const {
     if (!images || !images->deferredBytes()) return 0;
-    return images->deferredBytes() - expertStore()->stats().loanBytes;
+    const ExpertStore *experts = expertStore();
+    return images->deferredBytes() - (experts ? experts->stats().loanBytes : 0);
   }
   // Null unless a table streams.
   // The token table where it stays in its file, else null.

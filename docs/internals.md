@@ -1117,11 +1117,16 @@ them.
 ### The conversion
 
 `neural_layers.py` reads tables, indices and scales (`--help` tells their
-layout), which a fit to the GGUF's weights leaves, and the calibration's largest
-values. On 12 texts of 1,024 tokens, code mostly, the programs' outputs lie at a
-KL divergence of 0.075 from those of the release's INT4 weights, against 0.080
-for the three-bit GGUF they come from, and pick the same token at 91.6% of the
-positions.
+layout), which a fit to the release's INT4 weights leaves, and the calibration's
+largest values. The fit moves the error of a weight's rounding to the inputs its
+texts lack, so they must hold what the programs will read: fitted to 104 texts
+of 1,024 tokens, the programs closed one tool call in twenty wrongly, most of
+them past 25,000 tokens of context; with 14 agent sessions of 5,000 to 24,281
+tokens among the texts, one in 194. On 8,400 tokens of a session the fit has not
+seen, an emulation of the programs lies at a KL divergence of 0.171 from the
+INT4 weights, against 0.197 for the three-bit GGUF. Of the 1,796 tokens there
+that the INT4 weights predict by a margin over 6, a decode on the programs
+misses at most one, and the GGUF's on the GPU five to seven.
 
 `muse-glimmer-target` compiles a small target's programs with the shapes above
 and compares each layer, of prompts and of steps in every form, with the GPU's.
@@ -1397,7 +1402,9 @@ The expert store's floor is 85% of its slots, or all of them where the KV can
 spill instead, as each chunk it gives up costs SSD reads for the rest of the
 run. Meanwhile the store borrows memory that waits for another use: the floors
 that only spilling requests need, whose chunks any claim takes back first, and
-the vision tower's, until the first image.
+the vision tower's, until the first image. Beside layers on the Neural Engine the
+tower gives its memory back as soon as no image waits for its encode
+(`Runtime::Impl::releaseVision`), and each new image reads it again.
 
 A pool grows back one unit at a time, after 30 s in which no request went short:
 chunks that came back sooner went to the next claim, and each round costs their

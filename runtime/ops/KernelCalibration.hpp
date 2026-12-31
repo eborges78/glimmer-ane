@@ -334,6 +334,13 @@ inline constexpr AttentionCalibration kApple10Attention{.int8QueriesFromPages = 
                                                         .lanePartPages = 512,
                                                         .sparseVerifyThreadgroupsPerCore = 4};
 
+// An Apple11 core runs a lane's parts at least as fast as its tiles, however short the history.
+inline constexpr AttentionCalibration kApple11Attention = [] {
+  AttentionCalibration row = kApple10Attention;
+  row.lanePartPages = 0;
+  return row;
+}();
+
 // Apple9 scores no INT8 queries, as its matrix operations share the FP32 pipe, and has no lanes for the chunk's parts.
 inline constexpr AttentionCalibration kApple9Attention = [] {
   AttentionCalibration row = kApple10Attention;
@@ -396,7 +403,9 @@ inline KernelCalibration KernelCalibration::of(const DeviceCapabilities &device)
   const uint32_t cores = device.plannedGpuCores();
   const GpuClass gpu = device.gpuClass();
   const MatmulLanes lanes = gpu == GpuClass::Apple9 ? MatmulLanes::Pairs : MatmulLanes::Quads;
-  AttentionCalibration attention = gpu != GpuClass::Apple9 ? kApple10Attention : kApple9Attention;
+  AttentionCalibration attention = gpu == GpuClass::Apple9    ? kApple9Attention
+                                   : gpu == GpuClass::Apple11 ? kApple11Attention
+                                                              : kApple10Attention;
   attention.cores = cores;
   attention.matmulLanes = lanes;
   MoeCalibration moe;

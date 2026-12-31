@@ -558,6 +558,8 @@ struct Runtime::Impl {
   EmbeddingsPool embeddingsPool{*this};
   std::vector<ElasticPool *> pools;
   metal::AllocationAdmission admitDeferred;
+  // A request ended while a command ran, before releaseVision() could look.
+  bool visionLeft = false;
   // A step that every decode cycle takes in place of its own choice: a warmup's, a measurement's or a test's.
   // Such cycles teach the budget nothing. Without `laneCap` the cap is the one its rows need.
   struct ForcedStep final {
@@ -943,7 +945,7 @@ struct Runtime::Impl {
     if (!bytes)
       return laneAdmission(stateLane, {});
     const AwakeClock::time_point started = AwakeClock::now();
-    if (!model.expertStore()->returnLoan(states.admission()))
+    if (ExpertStore *store = model.expertStore(); store && !store->returnLoan(states.admission()))
       return laneAdmission(stateLane, metal::AllocationFailure::EngineBudget);
     metal::AllocationResult loaded;
     try {
@@ -955,7 +957,7 @@ struct Runtime::Impl {
       return {{}, StateFailure::VisionUnreadable};
     }
     if (loaded)
-      logLine("Vision tower loaded for the first image, ", bytes >> 20, " MiB in ",
+      logLine("Vision tower loaded for an image, ", bytes >> 20, " MiB in ",
               std::chrono::duration_cast<std::chrono::milliseconds>(AwakeClock::now() - started).count(), " ms.");
     return laneAdmission(stateLane, loaded);
   }
@@ -1062,6 +1064,17 @@ struct Runtime::Impl {
       const std::shared_ptr<ImageRows> rows = entry.second.lock();
       return rows && !rows->encoded;
     });
+  }
+
+  // Beside layers on the Neural Engine, gives the tower's memory and its arena's back once no image waits for its
+  // encode; the next image reads the tower again. A streamed expert store's loan is not lent again, so there it stays.
+  // Memory leaves only with no command in flight: else submit() tries again.
+  void releaseVision() {
+    visionLeft = neuralLayers && backend.commandInFlight();
+    if (!neuralLayers || visionLeft || !visionIdle() || vision.use_count() > 1)
+      return;
+    vision.reset();
+    model.images->releaseDeferred();
   }
 
   // Whether the item's rows reach the image, which is not encoded.
@@ -3414,11 +3427,13 @@ std::unique_ptr<ModelBatchTicket> Runtime::encodeImages(std::span<const BatchIte
   }
   images.resize(count);
   auto finish = [impl, encoder = impl->vision, depth = layout.depth, products, images = std::move(images),
-                 items = std::vector(items.begin(), items.end())](CommandTiming &timing) {
+                 items = std::vector(items.begin(), items.end())](CommandTiming &timing) mutable {
     for (const Image &image : images)
       image.rows->encoded = image.blocks == depth;
     const Image &last = images.back();
     impl->partEncoded = last.rows->encoded ? Impl::PartEncoded{} : Impl::PartEncoded{last.rows, encoder, last.blocks};
+    encoder.reset();
+    impl->releaseVision();
     impl->encodeRate = timing.gpuSeconds * 1e3 / products;
     impl->counters.totalPrefillWallSeconds += timing.wallSeconds;
     impl->counters.totalPrefillGpuSeconds += timing.gpuSeconds;
@@ -3435,6 +3450,8 @@ Runtime::submit(const BatchPlan &plan, std::span<const ModelBatchItem> items,
                 std::function<void()> completion) {
   // Requests may have left while another command ran.
   impl_->releaseLeftStaging();
+  if (impl_->visionLeft)
+    impl_->releaseVision();
   switch (plan.kind) {
   case WorkKind::Prefill:
     return prefillAsync(plan, items, std::move(completion));
@@ -4055,6 +4072,8 @@ void Runtime::end(uint64_t requestId) {
     impl_->releaseLane(found->second);
   impl_->requests.erase(found);
   impl_->releaseLeftStaging();
+  // Its images may have been the last that waited for their encode.
+  impl_->releaseVision();
 }
 
 namespace {

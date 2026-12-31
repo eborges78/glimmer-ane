@@ -61,6 +61,8 @@ public:
   }
   // Leaves the image waiting, without memory, when its write throws.
   [[nodiscard]] metal::AllocationResult loadDeferred(const metal::AllocationAdmission &admit);
+  // Gives a written deferred image's memory back, to wait for its next loadDeferred(). No command may still read it.
+  void releaseDeferred();
   [[nodiscard]] const std::string &contentIdentity() const noexcept { return contentIdentity_; }
   [[nodiscard]] bool released() const noexcept override { return released_; }
   // Waits for an image being written.

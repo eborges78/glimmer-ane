@@ -2,6 +2,7 @@
 
 import argparse
 import atexit
+import contextlib
 import errno
 import io
 import ipaddress
@@ -20,6 +21,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
+from functools import partial
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -28,7 +30,7 @@ from urllib.parse import unquote
 from install import assembly, hub
 from install.models import ModelError
 
-from . import dialects, json_codec, serve_options, serve_record, unix_socket
+from . import dialects, json_codec, serve_options, serve_record, unix_socket, usage
 from . import runtime as engine_runtime
 from .backend import (
     NativeBackend,
@@ -75,6 +77,7 @@ from .output import OutputReader, rejected_calls_line, validate_response_content
 from .protocol import LEAST_GPU_SHARE_PERCENT, MAX_IMAGE_SPANS
 from .thinking import ThinkingCodec, ThinkingKeyError, load_thinking_key
 from .tokenization import load_tokenizer
+from .variants import Variants
 
 # Bytes of request bodies held at once, raised to twice --max-request-size so that two
 # of the largest requests always fit.
@@ -106,6 +109,7 @@ TCP_KEEPALIVE_OPTIONS = (
 STREAM_TCP_OPTIONS = ((socket.IPPROTO_TCP, socket.TCP_NODELAY, 1),)
 ROOT = Path(__file__).parents[1]
 CHAT_HTML = Path(__file__).with_name("chat.html").read_bytes()
+STATS_HTML = Path(__file__).with_name("stats.html").read_bytes()
 CHAT_ASSETS = {
     f"/chat-assets/{name}": (Path(__file__).parent / "chat-assets" / name).read_bytes()
     for name in (
@@ -507,7 +511,8 @@ class FrontendHandler(BaseHTTPRequestHandler):
             mime = "text/css" if path.endswith(".css") else "text/javascript"
             self._send(200, CHAT_ASSETS[path], f"{mime}; charset=utf-8")
         else:
-            self._send(200, CHAT_HTML, "text/html; charset=utf-8")
+            page = STATS_HTML if path == "/stats" else CHAT_HTML
+            self._send(200, page, "text/html; charset=utf-8")
 
     def _get_health(self):
         if self.app.backend.runtime.exit_overdue:
@@ -523,6 +528,13 @@ class FrontendHandler(BaseHTTPRequestHandler):
 
     def _get_status(self):
         self.send_json(200, self.server.status())
+
+    def _get_usage(self):
+        if self.app.usage is None:
+            error = APIError(404, "the server keeps no --usage-log", "not_found")
+            self.safe_error(error, log=False)
+            return
+        self.send_json(200, {"model": self.app.model, **self.app.usage.summary()})
 
     def _get_metrics(self):
         self._send(
@@ -547,6 +559,7 @@ class FrontendHandler(BaseHTTPRequestHandler):
                 **(
                     {"root": self.app.response_model}
                     if name != self.app.response_model
+                    and not (self.app.variants and name in self.app.variants.roots)
                     else {}
                 ),
             }
@@ -591,7 +604,7 @@ class FrontendHandler(BaseHTTPRequestHandler):
         if route is None:
             self.safe_error(APIError(404, "not found", "not_found"))
             return
-        refusal = self.app.backend.refusal() if route.inference else None
+        refusal = self._refusal() if route.inference else None
         if refusal is not None:
             self.safe_error(refusal, log=False)
             return
@@ -610,6 +623,8 @@ class FrontendHandler(BaseHTTPRequestHandler):
             )
             return
         self._body_reservation = None
+        # What to leave once the request has ended: the version of the model it uses.
+        self._held = contextlib.ExitStack()
         try:
             generation = self._serve(route, started_at)
             if generation is not None:
@@ -639,8 +654,14 @@ class FrontendHandler(BaseHTTPRequestHandler):
             # Drop the job now: freeing it returns the input it retains, and the handler
             # lives on while finish() drains an upload.
             self._submitted = None
+            self._held.close()
             admission.release()
             self.app.latencies.observe("http_request", time.monotonic() - started_at)
+
+    def _refusal(self):
+        ask = self.app.backend.refusal
+        variants = self.app.variants
+        return ask() if variants is None else variants.refusal(ask)
 
     def _serve(self, route, started_at):
         """Answer, or return the prepared job and what answers with its output."""
@@ -653,6 +674,10 @@ class FrontendHandler(BaseHTTPRequestHandler):
             body = {key: value for key, value in body.items() if value is not None}
             if route.fieldless and body:
                 raise APIError(400, "this endpoint takes no fields")
+        if route.inference and self.app.variants is not None:
+            self._held.enter_context(
+                self.app.variants.using(body.get("model"), self.client_disconnected)
+            )
         return route.handler(self, body, self.app.request_deadline(body, started_at))
 
     def _generate(self, job, respond, started_at):
@@ -668,6 +693,9 @@ class FrontendHandler(BaseHTTPRequestHandler):
         remaining_request_time(job.deadline)
         if self.client_disconnected():
             raise ConnectionResetError("client disconnected before submission")
+        if self.app.usage is not None:
+            asked = usage.origin(self.headers, self.app.model)
+            job.keep_usage = partial(self.app.usage.add, asked)
         self.app.backend.submit(job)
         self._submitted = job
 
@@ -932,12 +960,13 @@ _PAGE = Route(FrontendHandler._get_page, public=True)
 ROUTES = {
     **{
         ("GET", path): _PAGE
-        for path in ("/", "/index.html", "/favicon.ico", *CHAT_ASSETS)
+        for path in ("/", "/index.html", "/stats", "/favicon.ico", *CHAT_ASSETS)
     },
     ("GET", "/health"): Route(FrontendHandler._get_health, public=True),
     ("GET", "/ready"): Route(FrontendHandler._get_ready, public=True),
     ("GET", "/status"): Route(FrontendHandler._get_status),
     ("GET", "/metrics"): Route(FrontendHandler._get_metrics),
+    ("GET", "/usage"): Route(FrontendHandler._get_usage),
     ("GET", dialects.responses.RESPONSE_PATH): Route(dialects.responses.get),
     ("DELETE", dialects.responses.RESPONSE_PATH): Route(dialects.responses.delete),
     ("GET", "/v1/models"): Route(
@@ -1168,6 +1197,35 @@ class FrontendServer(HTTPServer):
             log_unexpected(error)
 
 
+class LocalServer(FrontendServer):
+    """The same app at a second port, for this Mac only.
+
+    macOS lets every user listen below port 1024, but only at all interfaces at once, so
+    connections from elsewhere are closed unread."""
+
+    address_family = socket.AF_INET6
+
+    def __init__(self, port, main, **options):
+        super().__init__(("::", port), main.app, **options)
+        self.instance_id = main.instance_id
+        self.started_at = main.started_at
+
+    @property
+    def local_only(self):
+        return True
+
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+    def verify_request(self, request, client_address):
+        # None where the client reset the connection before it was accepted.
+        if not client_address:
+            return False
+        address = ipaddress.ip_address(client_address[0].partition("%")[0])
+        return (address.ipv4_mapped or address).is_loopback
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -1202,6 +1260,22 @@ def _loop_passes(folder):
     except (OSError, ValueError, TypeError, KeyError):
         return None
     return passes if type(passes) is int else None
+
+
+def _check_variant(name, root, model_root, family):
+    """A version shares everything with the model but its weights: this process reads
+    the rest once."""
+
+    def files(folder):
+        folder = folder / "tokenizer"
+        return {
+            path.relative_to(folder): path.read_bytes()
+            for path in folder.rglob("*")
+            if path.is_file()
+        }
+
+    if assembly.family(root) != family or files(root) != files(model_root):
+        raise OptionError(f"--variant {name} is not a version of the same model")
 
 
 def _sampling_defaults(family, args):
@@ -1317,6 +1391,7 @@ def _start_failed(error):
 def main():
     args = parse_args()
     server = None
+    local = None
     runtime = None
     backend = None
     # Why the backend stopped restarting the engine, once it has.
@@ -1388,6 +1463,19 @@ def main():
                 "release serves: prepare it again"
             )
         vocabulary = assembly.vocabulary(model_root)
+        variants = None
+        if args.variant:
+            # Each held as the first is: any may be loaded later.
+            others = {
+                name: assembly.hold(Path(root))
+                for name, root in dict(args.variant).items()
+            }
+            for name, (root, _) in others.items():
+                _check_variant(name, root, model_root, family)
+            variants = Variants(
+                {args.model: model_root}
+                | {name: root for name, (root, _) in others.items()}
+            )
         if args.loop_adapter is not None:
             named = args.loop_adapter
             args.loop_adapter = hub.loop_adapter_folder(named)
@@ -1425,7 +1513,7 @@ def main():
             _native_command(args, model_root, video_format=video_format),
             relaunch_command=lambda first: _native_command(
                 args,
-                model_root,
+                model_root if variants is None else variants.root,
                 first.max_context_tokens,
                 runtime.gpu_share,
                 video_format,
@@ -1478,6 +1566,8 @@ def main():
             thinking_end=thinking_end,
         )
         backend.on_stopped = stop_serving
+        if variants is not None:
+            variants.replace_engine = backend.replace_engine
         if not runtime.wait_ready():
             raise engine_runtime.EngineUnhealthy(
                 "native runtime failed after it became ready"
@@ -1507,6 +1597,8 @@ def main():
             default_reasoning_effort=args.default_reasoning_effort,
             default_thinking_token_budget=args.thinking_token_budget,
             strict_thinking=args.strict_thinking,
+            variants=variants,
+            usage=None if args.usage_log is None else usage.UsageLog(args.usage_log),
         )
         # Asked anew each time: a relaunched engine may find the cache in another
         # server's hands, and then has no replies file.
@@ -1514,6 +1606,24 @@ def main():
             lambda: runtime.capabilities.replies_file, thinking_key
         )
         server.app = app
+        if args.local_port is not None:
+            try:
+                local = LocalServer(
+                    args.local_port,
+                    server,
+                    request_capacity=admitted,
+                    allowed_hosts=args.allowed_host,
+                    api_key=args.api_key,
+                    webui=not args.no_webui,
+                    max_request_bytes=args.max_request_size,
+                    allowed_origins=args.allowed_origin,
+                )
+            except OSError as error:
+                print_status(f"Warning · --local-port: {error}", error=True)
+            else:
+                threading.Thread(
+                    target=local.serve_forever, name="splash-local-port", daemon=True
+                ).start()
         # The app takes the server as ready from this record alone.
         serve_record.ready(args.serve_record)
         # Calls back at once if the engine has failed since it became ready.
@@ -1579,6 +1689,9 @@ def main():
             # clients at once instead of leaving them in the backlog to be reset.
             if server is not None:
                 server.socket.close()
+            if local is not None:
+                local.shutdown()
+                local.socket.close()
             if backend is not None:
                 print_status("Stopping · releasing engine resources")
                 backend.close()
@@ -1586,8 +1699,9 @@ def main():
                 runtime.close()
         finally:
             signal.signal(signal.SIGINT, signal.SIG_IGN)
-            if server is not None:
-                server.server_close()
+            for listener in (local, server):
+                if listener is not None:
+                    listener.server_close()
             if failure is not None:
                 serve_record.failed(args.serve_record, failure)
     if stopped is not None:

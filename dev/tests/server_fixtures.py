@@ -542,6 +542,9 @@ class FakeRuntime:
             raise engine_runtime.EngineUnhealthy("native process is not ready")
         return self.status_event
 
+    def stop_engine(self):
+        self.ready = False
+
     def release_weights(self, timeout=5.0):
         self.release_calls += 1
         if not self.ready:
@@ -1036,6 +1039,9 @@ def main_args(**overrides):
             "model": "test-model",
             "served_model_name": [],
             "announce_served_name": False,
+            "variant": [],
+            "usage_log": None,
+            "local_port": None,
             "reasoning_effort": None,
             "sampling_default": [],
             "default_reasoning_effort": None,

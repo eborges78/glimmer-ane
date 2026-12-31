@@ -168,6 +168,16 @@ def parse_cache_dir(value):
     return Path(os.path.expanduser(value)).absolute()
 
 
+def parse_usage_log(value):
+    if not value.strip():
+        raise argparse.ArgumentTypeError("must name a file")
+    return Path(os.path.expanduser(value)).absolute()
+
+
+def parse_local_port(value):
+    return _whole(value, 1, 65535, "must be a port from 1 to 65535")
+
+
 LOOP_ADAPTER_FILES = ("loop_adapter_mlx.json", "loop_adapter_mlx.safetensors")
 
 
@@ -390,6 +400,14 @@ def parse_strict_thinking(value):
     return mode
 
 
+def parse_variant(value):
+    """NAME=MODEL_DIRECTORY as (name, directory)."""
+    name, separator, directory = value.partition("=")
+    if not separator or not directory:
+        raise argparse.ArgumentTypeError("must be NAME=MODEL_DIRECTORY")
+    return parse_served_model_name(name), directory
+
+
 def parse_sampling_default(value):
     """NAME=VALUE as (name, number), refused here before anything is downloaded."""
     name, separator, number = value.partition("=")
@@ -409,7 +427,26 @@ def parse_sampling_default(value):
 
 
 def parse_thinking_token_budget(value):
-    return _whole(value, 0, math.inf, "must be a nonnegative integer")
+    """N, or a budget an effort (a dict), as low=4096,high=16384."""
+    wanted = (
+        "must be a nonnegative integer, or EFFORT=N pairs such as low=4096,high=16384"
+    )
+    if "=" not in value:
+        return _whole(value, 0, math.inf, wanted)
+    budgets = {}
+    for pair in value.split(","):
+        name, _, number = pair.partition("=")
+        effort = named_effort(name.strip())
+        if effort is None or effort in budgets:
+            raise argparse.ArgumentTypeError(wanted)
+        budgets[effort] = _whole(number.strip(), 0, math.inf, wanted)
+    return budgets
+
+
+def _thinking_token_budget_text(budget):
+    if isinstance(budget, dict):
+        return ",".join(f"{effort}={tokens}" for effort, tokens in budget.items())
+    return str(budget)
 
 
 # Key and title of each help group, in the order the help lists them.
@@ -527,6 +564,29 @@ SERVE_OPTIONS = (
         "--no-webui",
         "network",
         dict(action="store_true", default=False, help="disable the chat page"),
+    ),
+    ServeOption(
+        "--local-port",
+        "network",
+        dict(
+            type=parse_local_port,
+            default=None,
+            metavar="PORT",
+            help="also answer at this port, for this Mac only; with 80 and "
+            "--allowed-host chat.localhost the chat page is at "
+            "http://chat.localhost",
+        ),
+    ),
+    ServeOption(
+        "--usage-log",
+        "network",
+        dict(
+            type=parse_usage_log,
+            default=None,
+            metavar="PATH",
+            help="add a line of figures for each finished request to this file, "
+            "never its text; the /stats page shows their sums",
+        ),
     ),
     ServeOption(
         "--max-memory",
@@ -816,6 +876,21 @@ SERVE_OPTIONS = (
         ),
     ),
     ServeOption(
+        "--variant",
+        "api",
+        dict(
+            action="append",
+            default=[],
+            type=parse_variant,
+            metavar="NAME=MODEL_DIRECTORY",
+            help="another version of the model, prepared by Splash, with the same "
+            "tokenizer (repeatable). The engine holds one version at a time: a "
+            "request whose `model` names another replaces it, once no other "
+            "request runs",
+        ),
+        text="=".join,
+    ),
+    ServeOption(
         "--announce-served-name",
         "api",
         dict(
@@ -879,10 +954,13 @@ SERVE_OPTIONS = (
             type=parse_thinking_token_budget,
             metavar="N",
             help="thinking tokens of a request that sets no "
-            "thinking_token_budget, after which its thinking closes (default: "
-            "SPLASH_THINKING_TOKEN_BUDGET, else no cap)",
+            "thinking_token_budget, after which its thinking closes; or a "
+            "budget an effort, as low=4096,high=16384, an effort it does not "
+            "name having no cap (default: SPLASH_THINKING_TOKEN_BUDGET, else no "
+            "cap)",
         ),
         environment="SPLASH_THINKING_TOKEN_BUDGET",
+        text=_thinking_token_budget_text,
     ),
     ServeOption(
         "--strict-thinking",
@@ -1178,6 +1256,8 @@ def add_serve_arguments(parser, groups=None):
 def check_serve_arguments(parser, args):
     if args.announce_served_name and not args.served_model_name:
         parser.error("--announce-served-name needs --served-model-name")
+    if getattr(args, "model", None) in dict(args.variant):
+        parser.error("--variant needs a name other than --model")
     if args.max_cache_disk == 0:
         for option in SERVE_OPTIONS:
             value = getattr(args, option.dest)

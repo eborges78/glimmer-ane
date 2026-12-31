@@ -96,6 +96,10 @@ class EngineUnhealthy(EngineRuntimeError):
         return EngineUnhealthy(str(self), code=self.code)
 
 
+class EngineReplaced(EngineRuntimeError):
+    """The engine was stopped for another to take its place; no failure."""
+
+
 class EngineStartFailed(EngineUnhealthy):
     """The engine's StartFailedEvent, in place of its Ready."""
 
@@ -891,6 +895,12 @@ class MultiplexedRuntime:
         self._mask_executor.close()
         self._pixel_executor.close()
 
+    def stop_engine(self) -> None:
+        """Stop the serving engine as a failure would, reported as EngineReplaced."""
+        with self._state_lock:
+            generation = self._generation
+        self._fail_generation(generation, EngineReplaced("the engine is replaced"))
+
     def kill(self) -> None:
         """SIGKILL the engine now; safe in a signal handler."""
         process = self._process
@@ -1673,12 +1683,13 @@ class MultiplexedRuntime:
             if served_seconds is not None and not isinstance(failure, RuntimeClosed):
                 # A failed start's empty trace would push a crash's out of the ring.
                 try:
-                    self._crash_trace.dump(
-                        generation,
-                        failure,
-                        process_returncode=returncode,
-                        last_status=last_status,
-                    )
+                    if not isinstance(failure, EngineReplaced):
+                        self._crash_trace.dump(
+                            generation,
+                            failure,
+                            process_returncode=returncode,
+                            last_status=last_status,
+                        )
                 except Exception:
                     # A diagnostic must not hold back the failure.
                     pass

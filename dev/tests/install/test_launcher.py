@@ -471,6 +471,10 @@ class LauncherTests(unittest.TestCase):
             "--lora",
             "--chat-template-file",
             "--reasoning-effort",
+            # Names directories, as the app's settings do not.
+            "--variant",
+            "--local-port",
+            "--usage-log",
         }
         self.assertIn("--max-memory", flags)
         table = Path(launcher.__file__).resolve().parents[1] / (

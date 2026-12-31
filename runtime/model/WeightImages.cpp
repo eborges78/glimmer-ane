@@ -56,16 +56,19 @@ std::exception_ptr WeightImages::endWrite() {
   return failure;
 }
 
+void WeightImages::releaseDeferred() {
+  if (deferral_ != Deferral::Held) return;
+  backend_->releaseMemory(images_.back().buffer);
+  deferral_ = Deferral::Waits;
+}
+
 void WeightImages::release() {
   // The next restore writes the image again, so this write's failure does not matter.
   static_cast<void>(endWrite());
   // During a restore, only the images it took back hold memory.
   const size_t held = released_ ? restored_ : undeferred();
   for (size_t index = 0; index < held; ++index) backend_->releaseMemory(images_[index].buffer);
-  if (deferral_ == Deferral::Held) {
-    backend_->releaseMemory(images_.back().buffer);
-    deferral_ = Deferral::Waits;
-  }
+  releaseDeferred();
   released_ = true;
   restored_ = 0;
 }

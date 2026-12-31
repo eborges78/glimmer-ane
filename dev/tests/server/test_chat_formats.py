@@ -2811,6 +2811,39 @@ class InklingServingTests(ServingCase):
         history = harness.tokenizer.templates[-1][0]
         self.assertEqual(history[1]["reasoning_content"], "Check.Again.")
 
+    def test_hidden_thinking_shows_progress_while_it_lasts(self):
+        # Claude Code drops a response that sends only pings for minutes and starts it
+        # over: each heartbeat inside hidden reasoning carries an empty delta too.
+        harness = self.harness(fixtures.Plan(self.REASONED, delay=0.03))
+        with mock.patch.object(api, "SSE_KEEPALIVE_SECONDS", 0.01):
+            events = harness.messages(
+                max_tokens=64,
+                stream=True,
+                thinking={"type": "adaptive", "display": "omitted"},
+            )
+        thinking, beats = None, 0
+        for event, following in zip(events, events[1:], strict=False):
+            if event["type"] == "content_block_start":
+                if event["content_block"]["type"] == "thinking":
+                    thinking = event["index"]
+            elif event["type"] == "content_block_stop":
+                thinking = None
+            elif event["type"] == "ping" and thinking is not None:
+                beats += 1
+                self.assertEqual(
+                    following,
+                    {
+                        "type": "content_block_delta",
+                        "index": thinking,
+                        "delta": {"type": "thinking_delta", "thinking": ""},
+                    },
+                )
+            elif event["type"] == "ping":
+                self.assertNotEqual(
+                    following.get("delta", {}).get("type"), "thinking_delta"
+                )
+        self.assertGreater(beats, 0)
+
 
 class MusePromptTokenizer(fixtures.TemplateTokenizer):
     """Encodes every prompt as one that ends with <|start|>assistant."""

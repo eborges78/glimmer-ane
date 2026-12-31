@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Usage</title>
+<link rel="icon" href="favicon.ico" type="image/svg+xml">
+<style>
+  * { box-sizing: border-box }
+  :root { color-scheme: light dark; --bg: #fff; --text: #171717; --muted: #6b6b6b; --link: #2563eb; --hover: #f1f1f1; --border: #e5e5e5 }
+  @media (prefers-color-scheme: dark) { :root { --bg: #212121; --text: #ececec; --muted: #a3a3a3; --link: #60a5fa; --hover: #2b2b2b; --border: #424242 } }
+  body { max-width: 1040px; margin: 0 auto; padding: 28px 24px 60px; color: var(--text); background: var(--bg); font: 15px/1.5 -apple-system, BlinkMacSystemFont, sans-serif }
+  header { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap }
+  h1 { margin: 0; font-size: 22px; letter-spacing: -.02em }
+  h2 { margin: 36px 0 8px; font-size: 16px }
+  a { color: var(--link); text-decoration: none }
+  header a { margin-left: auto }
+  .muted { color: var(--muted) }
+  dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 20px 24px; margin: 24px 0 0 }
+  dt { color: var(--muted); font-size: 13px }
+  dd { margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -.02em }
+  dd small { display: block; color: var(--muted); font-size: 13px; font-weight: 400; letter-spacing: 0 }
+  .scroll { overflow-x: auto }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; white-space: nowrap }
+  th, td { padding: 8px 12px; border-bottom: 1px solid var(--border); text-align: right }
+  th { color: var(--muted); font-size: 13px; font-weight: 500 }
+  th:first-child, td:first-child { padding-left: 0; text-align: left }
+  tbody tr:hover { background: var(--hover) }
+  tfoot td { border: 0; font-weight: 600 }
+  .tabs { display: flex; gap: 4px; margin: 0 0 8px }
+  button { padding: 5px 12px; border: 0; border-radius: 8px; color: var(--muted); background: none; font: inherit; cursor: pointer }
+  button[aria-pressed=true] { color: var(--text); background: var(--hover) }
+  #key { margin-top: 20px }
+</style>
+<header><h1>Usage de l'IA locale</h1><span class="muted" id="since"></span><a href="./">Chat</a></header>
+<p id="error" class="muted" role="status"></p>
+<input id="key" type="password" placeholder="Clé d'API" aria-label="Clé d'API" hidden>
+<main hidden>
+  <dl id="figures"></dl>
+  <h2>Depuis le lancement, par modèle</h2>
+  <div class="scroll"><table id="launch"></table></div>
+  <h2>Historique</h2>
+  <div class="tabs" id="tabs">
+    <button data-view="months">Par mois</button><button data-view="days">Par jour</button><button data-view="models">Par modèle</button><button data-view="clients">Par outil</button>
+  </div>
+  <div class="scroll"><table id="history"></table></div>
+</main>
+<script>
+const $ = id => document.getElementById(id)
+const whole = new Intl.NumberFormat('fr-FR'), short = new Intl.NumberFormat('fr-FR', { notation: 'compact', maximumFractionDigits: 1 })
+const one = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 1 })
+const speed = r => r.decode_ms ? one.format(r.decoded * 1000 / r.decode_ms) : '–'
+const wait = r => r.waited ? one.format(r.wait_ms / r.waited / 1000) + ' s' : '–'
+const cached = r => r.prompt ? Math.round(100 * r.cached / r.prompt) + ' %' : '–'
+const COLUMNS = [
+  ['Demandes', r => whole.format(r.requests)], ['Séances', r => whole.format(r.sessions)],
+  ['Tokens lus', r => short.format(r.prompt), r => whole.format(r.prompt)], ['Repris du cache', cached],
+  ['Tokens écrits', r => short.format(r.output), r => whole.format(r.output)], ['Tokens/s', speed], ['Attente', wait],
+]
+const node = (tag, text, title) => { const e = document.createElement(tag); e.textContent = text; if (title) e.title = title; return e }
+const row = (name, r) => { const tr = document.createElement('tr'); tr.append(node('td', name), ...COLUMNS.map(([, show, full]) => node('td', show(r), full && full(r)))); return tr }
+function table(target, first, rows, total) {
+  const head = document.createElement('thead'), body = document.createElement('tbody'), foot = document.createElement('tfoot'), titles = document.createElement('tr')
+  titles.append(...[first, ...COLUMNS.map(c => c[0])].map(t => { const th = node('th', t); th.scope = 'col'; return th }))
+  head.append(titles)
+  body.append(...rows.map(([name, r]) => row(name, r)))
+  if (rows.length > 1) foot.append(row('Total', total))
+  target.replaceChildren(head, body, foot)
+}
+const date = (name, options) => new Date(name + (name.length === 7 ? '-15' : '') + 'T12:00').toLocaleDateString('fr-FR', options)
+const VIEWS = {
+  months: d => ['Mois', Object.entries(d.months).sort().reverse().map(([n, p]) => [date(n, { month: 'long', year: 'numeric' }), p.total])],
+  days: d => ['Jour', Object.entries(d.days).sort().reverse().map(([n, p]) => [date(n, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }), p.total])],
+  models: d => ['Modèle', most(d.all.models)], clients: d => ['Outil', most(d.all.clients)],
+}
+const most = rows => Object.entries(rows).sort((a, b) => b[1].output - a[1].output)
+let view = 'months', data
+function show() {
+  const t = data.launch.total
+  $('since').textContent = `${data.model} · lancée ${new Date(data.started_at * 1000).toLocaleString('fr-FR', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}`
+  $('figures').replaceChildren(...[
+    ['Demandes', whole.format(t.requests)], ['Séances', whole.format(t.sessions)],
+    ['Tokens lus', short.format(t.prompt), t.prompt ? cached(t) + ' repris du cache' : ''], ['Tokens écrits', short.format(t.output)],
+    ['Écriture', speed(t), 'tokens par seconde'], ['Attente', wait(t), 'avant le premier token'],
+  ].map(([name, value, note]) => { const div = document.createElement('div'), dd = node('dd', value); if (note) dd.append(node('small', note)); div.append(node('dt', name), dd); return div }))
+  table($('launch'), 'Modèle', most(data.launch.models), t)
+  table($('history'), ...VIEWS[view](data), data.all.total)
+  for (const b of $('tabs').children) b.setAttribute('aria-pressed', b.dataset.view === view)
+  document.querySelector('main').hidden = false
+}
+async function load() {
+  if (document.hidden) return
+  try {
+    const key = $('key').value, answer = await fetch('usage', { headers: key ? { Authorization: 'Bearer ' + key } : {} })
+    $('key').hidden = answer.status !== 401
+    if (!answer.ok) throw Error((await answer.json()).error?.message ?? answer.status)
+    data = await answer.json(); $('error').textContent = ''; show()
+  } catch (error) { $('error').textContent = error instanceof TypeError ? "L'IA est arrêtée." : String(error.message) }
+}
+$('tabs').onclick = e => { if (e.target.dataset.view) { view = e.target.dataset.view; show() } }
+$('key').onchange = load
+document.onvisibilitychange = load
+setInterval(load, 5000); load()
+</script>

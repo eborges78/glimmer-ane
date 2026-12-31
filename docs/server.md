@@ -158,6 +158,8 @@ Completion suggests commands, installed and suggested models
 | `--offline` | Off | Start the installed model without asking the Hub, as `HF_HUB_OFFLINE=1` does. In a source checkout the build then uses only installed packages and the wheel folders in `PIP_FIND_LINKS`, and ignores other pip settings. |
 | `--port` | `SPLASH_PORT` or `8000` | HTTP port. |
 | `--host` | `127.0.0.1` | Address to listen on: `0.0.0.0` for the network, `unix:PATH` for a UNIX socket. See [network and authentication](#network-and-authentication). |
+| `--local-port` | None | A second port, answered for this Mac only. With `80` and `--allowed-host chat.localhost`, the chat page is at `http://chat.localhost`. |
+| `--usage-log` | None | File that gets a line of figures for each finished request: time, model, client, session, tokens and durations, never its text. `/stats` shows their sums since the start, by day and by month; `GET /usage` returns them as JSON. |
 | `--allowed-host` | None | Another name clients may reach the server by, e.g. `mymac.local`; repeatable. |
 | `--allowed-origin` | None | A web page's or webview's origin that may call the API, e.g. `tauri://localhost`, or `'*'` for any; repeatable. |
 | `--api-key` | `SPLASH_API_KEY` or none | Require this key on every route but the chat page, `/health` and `/ready`. |
@@ -181,6 +183,7 @@ Completion suggests commands, installed and suggested models
 | `--persistent-cache` | Off | Keep the SSD cache across restarts, encrypted. See [persistent cache](#persistent-cache). |
 | `--cache-dir` | `~/Library/Caches/Splash/prefix-cache` | The persistent cache's folder; needs `--persistent-cache`. |
 | `--served-model-name` | None | Another model name the API accepts; repeatable. See [API model aliases](#api-model-aliases). |
+| `--variant` | None | `NAME=MODEL_DIRECTORY`: another version of the model, loaded when a request names it; repeatable. See [Model versions](#model-versions). |
 | `--announce-served-name` | Off | Report the first `--served-model-name` in responses; needs `--served-model-name`. |
 | `--sampling-default` | None (the served family's published `temperature`, `top_p`, `top_k` and `min_p`; the neutral value for the rest) | Value of a sampling field that a request leaves out; repeatable, e.g. `temperature=0.6`. See [sampling](api.md#sampling). |
 | `--reasoning-effort` | `SPLASH_REASONING_EFFORT` or each request's own | Effort of every Chat, Responses and Messages request, whatever the request asks; `none` (or `off`) turns thinking off where the model can. See [default reasoning effort](#default-reasoning-effort). |
@@ -787,6 +790,23 @@ them add `--announce-served-name`: responses then report the first alias,
 An alias cannot contain whitespace, control characters, `\`, `%`, `?`, `#`, or
 empty, `.` or `..` path segments.
 
+## Model versions
+
+Repeat `--variant NAME=MODEL_DIRECTORY` to serve other prepared versions of the
+model, such as a fine-tune: they share its family and its tokenizer files, or the
+server refuses to start. The engine holds one version at a time, `--model` first.
+
+A request whose `model` names another version replaces the engine: the request
+waits for the new one to start and is then answered, without an error. Its prompt
+is read again, as each engine starts with an empty cache. While other requests
+run, it waits up to 10 seconds for them, then gets a 400 with the code
+`model_busy`. If the new version cannot start, the one before is loaded again and
+the request gets a 400 with the code `model_unavailable`. A request that names no version, or an alias of
+`--served-model-name`, takes the loaded one, and so do background requests of a
+client that must not cause a replacement. Counting tokens loads nothing.
+
+`/v1/models` lists every version. Responses and `/status` report the loaded one.
+
 ## Default reasoning effort
 
 Two options set how hard the model reasons where the request does not, or for
@@ -875,7 +895,9 @@ splash serve --model mlx-community/Qwen3.8-27B-4bit --thinking-token-budget 1200
   1024; one at or above `max_tokens` sets no cap. Adaptive thinking takes the
   server's budget.
 - `--thinking-token-budget N` (or `SPLASH_THINKING_TOKEN_BUDGET`) is the server's
-  budget; unset, thinking has no cap. Text completions refuse a budget with 400.
+  budget; unset, thinking has no cap. It may be a budget an effort instead, as
+  `low=4096,high=16384`: a request then takes that of its effort, and has no cap at
+  an effort the option does not name. Text completions refuse a budget with 400.
 - `--thinking-end-text TEXT` (or `SPLASH_THINKING_END_TEXT`) is the server's
   thinking end: text without the template's special tokens, then `</think>` as
   its own token, at most 64 tokens in all. For Mistral 5, Inkling 2 and Muse

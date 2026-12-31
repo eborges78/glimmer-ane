@@ -212,6 +212,8 @@ class Frontend:
         default_thinking_token_budget=None,
         sampling_defaults=None,
         strict_thinking="off",
+        variants=None,
+        usage=None,
     ):
         # What the engine reported when it became ready. A relaunch may lower the context: read max_context for that.
         served = backend.runtime.capabilities
@@ -241,14 +243,25 @@ class Frontend:
             for text in chat_format.turn_openings
         )
         self.backend = backend
-        # The loaded model, which /status reports even when clients use an alias.
-        self.model = model
+        # The versions of the model a request may name, the engine holding one at a time; None for a single one.
+        self.variants = variants
+        self.usage = usage
+        self._model = model
         names = tuple(served_model_names)
         if announce_served_name and not names:
             raise ValueError("announce_served_name needs a served model name")
-        self.response_model = names[0] if announce_served_name else model
+        self._announced_name = names[0] if announce_served_name else None
         # The reported name comes first, as clients configure themselves from the first entry of /v1/models.
-        self.model_names = tuple(dict.fromkeys((self.response_model, model, *names)))
+        self.model_names = tuple(
+            dict.fromkeys(
+                (
+                    self.response_model,
+                    model,
+                    *(variants.roots if variants else ()),
+                    *names,
+                )
+            )
+        )
         # Overrides every request's own reasoning options; None leaves them alone.
         self.reasoning_effort = reasoning_effort
         if (
@@ -257,10 +270,21 @@ class Frontend:
         ):
             raise ValueError("invalid default_reasoning_effort")
         self.default_reasoning_effort = default_reasoning_effort
-        if default_thinking_token_budget is not None and (
-            not isinstance(default_thinking_token_budget, int)
-            or isinstance(default_thinking_token_budget, bool)
-            or default_thinking_token_budget < 0
+        # One budget, or one an effort: {effort: tokens}.
+        by_effort = isinstance(default_thinking_token_budget, dict)
+        budgets = (
+            default_thinking_token_budget.values()
+            if by_effort
+            else ()
+            if default_thinking_token_budget is None
+            else (default_thinking_token_budget,)
+        )
+        if any(
+            not isinstance(budget, int) or isinstance(budget, bool) or budget < 0
+            for budget in budgets
+        ) or (
+            by_effort
+            and not set(default_thinking_token_budget) <= set(REASONING_EFFORTS)
         ):
             raise ValueError("invalid default_thinking_token_budget")
         self.default_thinking_token_budget = default_thinking_token_budget
@@ -297,6 +321,16 @@ class Frontend:
         self.rejected_calls = Counts(REJECTED_CALL_REASONS)
         # Schema keywords that best-effort answers were generated without.
         self.unenforced_keywords = Counts()
+
+    @property
+    def model(self):
+        """The loaded model, which /status reports even when clients use an alias."""
+        return self.variants.current if self.variants else self._model
+
+    @property
+    def response_model(self):
+        """The name responses report: a request holds its version loaded until it ends."""
+        return self._announced_name or self.model
 
     def accepts_model(self, model):
         """Whether a request may name `model`; none or an empty one means the served model."""
@@ -1289,7 +1323,17 @@ class Frontend:
         """The request's thinking budget, else the server's; None (sent as -1) for no cap."""
         budget = body.get("thinking_token_budget")
         if budget is None:
-            return self.default_thinking_token_budget
+            default = self.default_thinking_token_budget
+            if isinstance(default, dict):
+                # A budget an effort: that of the request's, as the server's options settle it; no cap at an effort
+                # the server names none for.
+                effort = (
+                    self.reasoning_effort
+                    or named_effort(body.get("reasoning_effort"))
+                    or self.default_reasoning_effort
+                )
+                return default.get(effort)
+            return default
         if not isinstance(budget, int) or isinstance(budget, bool) or budget < -1:
             raise APIError(
                 400,

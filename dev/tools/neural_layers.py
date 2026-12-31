@@ -31,10 +31,14 @@ input has too many of those: its neurons go in packets, each over its own larges
 two copies of a matrix whose outputs do not come in halves to join, and of one that a function of more than 64 rows
 reads. What a norm makes nothing of is left out: the scales of o's rows and down's, of q's and k's, and of the FFN's
 product. Needs coremltools.
+
+--adapter adds a LoRA of o_proj and gate_proj to the programs, as a branch in fp16 beside each adapted matrix: the
+weights and their calibration stay as they are, and without it the programs are the same to the byte.
 """
 
 import argparse
 import hashlib
+import json
 import math
 import re
 from functools import partial, reduce
@@ -296,6 +300,35 @@ class Function:
         )
 
 
+class LowRank:
+    """An adapter's change of a matrix, B A, in fp16 beside the matrix's 8 bits: what it adds to the matrix's outputs.
+
+    `a` [rank, inputs] reads the rows the matrix's 8 bits are made of, each over its largest value, and `b`
+    [outputs, rank] comes times what the matrix's outputs do. A power of two between them keeps both in fp16's range.
+    """
+
+    def __init__(self, store: Store, a: np.ndarray, b: np.ndarray):
+        self.rank, self.inputs, self.outputs = *a.shape, b.shape[0]
+        gain = 2.0 ** round(math.log2(np.abs(b).mean() / np.abs(a).mean()) / 2)
+        self.a, self.b = store.halves(a * gain), store.halves(b / gain)
+
+    def add(self, f: Function, output: str, scaled: str, largest: str, rows: int) -> str:
+        x = f.binary(
+            "mul", (1, self.inputs, 1, rows), scaled, f.inverse(largest, rows)
+        )
+        read = f.convolve(
+            x,
+            f.constant((self.rank, self.inputs, 1, 1), self.a),
+            (1, self.rank, 1, rows),
+        )
+        change = f.convolve(
+            read,
+            f.constant((self.outputs, self.rank, 1, 1), self.b),
+            (1, self.outputs, 1, rows),
+        )
+        return f.binary("add", (1, self.outputs, 1, rows), output, change)
+
+
 class Before:
     """The norm before an attention or an FFN, whose matrices take its rows in 8 bits."""
 
@@ -306,15 +339,19 @@ class Before:
         self.repeated = Repeated(store, self.hidden, repeated)
         self.norm = store.halves(norm * self.repeated.share)
 
-    def add(self, f: Function, stream: str, rows: int) -> tuple[str, str]:
-        """The rows, and what the matrices' outputs are to be multiplied by."""
+    def read(self, f: Function, stream: str, rows: int) -> tuple[str, str, str, str]:
+        """The rows, what the matrices' outputs are to be multiplied by, and the rows before their 8 bits with their
+        largest values."""
         sizes = (1, self.hidden, 1, rows)
         x = f.binary("mul", sizes, stream, number(self.scale))
         inverse = f.inverse_root(x, sizes, 1)
-        x, largest = f.bytes(
-            f.scaled(x, self.hidden, rows, self.norm), self.hidden, rows, self.repeated
-        )
-        return x, f.binary("mul", (1, 1, 1, rows), largest, inverse)
+        scaled = f.scaled(x, self.hidden, rows, self.norm)
+        x, largest = f.bytes(scaled, self.hidden, rows, self.repeated)
+        return x, f.binary("mul", (1, 1, 1, rows), largest, inverse), scaled, largest
+
+    def add(self, f: Function, stream: str, rows: int) -> tuple[str, str]:
+        """The rows, and what the matrices' outputs are to be multiplied by."""
+        return self.read(f, stream, rows)[:2]
 
 
 class After:
@@ -344,6 +381,7 @@ class Projections:
         norm: np.ndarray,
         repeated: np.ndarray,
         largest: np.ndarray,
+        gate: tuple[np.ndarray, np.ndarray] | None = None,
     ):
         self.before = Before(store, norm, repeated, float(arrays["maxi"][0]))
         factors = {
@@ -357,13 +395,21 @@ class Projections:
             for name, factor in factors.items()
         }
         self.outputs = sum(matrix.outputs for matrix in self.matrices.values())
+        # An adapter's change of the gate, whose factor is 1.
+        self.low = {}
+        if gate:
+            a, b = gate
+            self.low["ag"] = LowRank(store, a / self.before.repeated.share, b)
 
     def add(self, f: Function, stream: str, rows: int) -> tuple[dict[str, str], str]:
         """What each gives, and what to multiply it by."""
-        x, largest = self.before.add(f, stream, rows)
-        return {
+        x, largest, scaled, most = self.before.read(f, stream, rows)
+        projected = {
             name: f.project(x, matrix, rows) for name, matrix in self.matrices.items()
-        }, largest
+        }
+        for name, low in self.low.items():
+            projected[name] = low.add(f, projected[name], scaled, most, rows)
+        return projected, largest
 
     def joined(self, f: Function, stream: str, rows: int) -> str:
         projected, largest = self.add(f, stream, rows)
@@ -450,32 +496,30 @@ class Rest:
         heads: np.ndarray,
         x: np.ndarray,
         largest: np.ndarray,
+        o: tuple[np.ndarray, np.ndarray] | None = None,
     ):
         self.width = attention["o_idx"].shape[1]
         self.repeated = Repeated(store, self.width, heads)
         self.share = store.halves(self.repeated.share)
-        self.o = Matrix(
-            store,
-            attention,
-            "o",
-            shrink(largest[2], SQUARED) * norms[1],
-            repeated=self.repeated,
-        )
+        factor = shrink(largest[2], SQUARED) * norms[1]
+        self.o = Matrix(store, attention, "o", factor, repeated=self.repeated)
+        # An adapter's change of o, times what o's outputs come times.
+        self.low = None
+        if o:
+            a, b = o
+            self.low = LowRank(store, a / self.repeated.share, b * factor[:, None])
         self.after = After(store, norms[1])
         self.ffn = Ffn(
             store, ffn, float(attention["maxi"][0]), norms[2:], x, largest[3:]
         )
 
     def add(self, f: Function, stream: str, heads: str, rows: int) -> str:
-        x, _ = f.bytes(
-            f.scaled(heads, self.width, rows, self.share),
-            self.width,
-            rows,
-            self.repeated,
-        )
-        return self.ffn.add(
-            f, self.after.add(f, stream, f.project(x, self.o, rows), rows), rows
-        )
+        scaled = f.scaled(heads, self.width, rows, self.share)
+        x, largest = f.bytes(scaled, self.width, rows, self.repeated)
+        change = f.project(x, self.o, rows)
+        if self.low:
+            change = self.low.add(f, change, scaled, largest, rows)
+        return self.ffn.add(f, self.after.add(f, stream, change, rows), rows)
 
 
 class Window:
@@ -576,6 +620,7 @@ class Program:
         norms,
         inputs,
         captured: set[int],
+        adapter: dict[tuple[int, str], tuple[np.ndarray, np.ndarray]],
     ):
         self.layers = range(first, end)
         self.captured = captured
@@ -603,6 +648,7 @@ class Program:
                 norm[layer][0],
                 repeated[0][layer],
                 largest[layer],
+                adapter.get((layer, "ag")),
             )
             for layer in projected
         }
@@ -614,6 +660,7 @@ class Program:
                 norm[layer],
                 *(of[layer] for of in repeated[1:]),
                 largest[layer],
+                adapter.get((layer, "o")),
             )
             for layer in self.layers
         }
@@ -682,6 +729,45 @@ class Program:
         )
 
 
+def adapted(path: Path, scale: float) -> dict[tuple[int, str], tuple[np.ndarray, np.ndarray]]:
+    """A LoRA's changes of the layers' o and gate, (A, B) in the order of the weights' channels: B A times `scale` is
+    what the adapter adds to a matrix. The file is PEFT's safetensors, whose matrices are in the model's order."""
+    names = {"o_proj": "o", "gate_proj": "ag"}
+    wanted = re.compile(r"layers\.(\d+)\.self_attn\.(\w+)\.lora_([AB])\.weight$")
+    kinds = {"F32": np.float32, "F16": np.float16, "BF16": np.uint16}
+    with open(path, "rb") as file:
+        header = json.loads(file.read(int.from_bytes(file.read(8), "little")))
+        data = file.read()
+    found: dict[tuple[int, str], dict[str, np.ndarray]] = {}
+    for name, entry in header.items():
+        if name == "__metadata__":
+            continue
+        match = wanted.search(name)
+        if not match or match[2] not in names:
+            raise SystemExit(f"{path}: {name} changes what the programs cannot adapt")
+        values = np.frombuffer(
+            data[slice(*entry["data_offsets"])], kinds[entry["dtype"]]
+        )
+        if entry["dtype"] == "BF16":
+            values = (values.astype(np.uint32) << 16).view(np.float32)
+        found.setdefault((int(match[1]), names[match[2]]), {})[match[3]] = (
+            values.astype(np.float64).reshape(entry["shape"])
+        )
+    result = {}
+    for (layer, name), pair in found.items():
+        a, b = pair["A"], pair["B"] * scale
+        # The channels of the gate's outputs and of o's inputs go by KV head, dimension and query head.
+        width = a.shape[1] if name == "o" else b.shape[0]
+        order = (
+            np.arange(width)
+            .reshape(KV_HEADS, -1, HEAD)
+            .transpose(0, 2, 1)
+            .reshape(-1)
+        )
+        result[layer, name] = (a[:, order], b) if name == "o" else (a, b[order])
+    return result
+
+
 def digest(directory: Path) -> str:
     result = hashlib.sha256()
     for name in ("model.mil", "weights/weight.bin"):
@@ -700,7 +786,19 @@ def main() -> None:
     parser.add_argument(
         "--programs", type=int, help="write only the first ones, without a manifest"
     )
+    parser.add_argument(
+        "--adapter",
+        type=Path,
+        help="a LoRA of o_proj and gate_proj (PEFT's safetensors) the programs add, exactly, beside their matrices",
+    )
+    parser.add_argument(
+        "--adapter-scale",
+        type=float,
+        default=1.0,
+        help="the adapter's lora_alpha over its rank (default: 1)",
+    )
     args = parser.parse_args()
+    adapter = adapted(args.adapter, args.adapter_scale) if args.adapter else {}
     norms, inputs = (
         dict(np.load(args.weights / f"{name}.npz")) for name in ("norms", "bytes")
     )
@@ -717,7 +815,7 @@ def main() -> None:
         (directory / "weights").mkdir(parents=True)
         store = Store(directory / "weights")
         program = Program(
-            store, args.weights, first, end, norms, inputs, set(args.captured)
+            store, args.weights, first, end, norms, inputs, set(args.captured), adapter
         )
         (directory / "model.mil").write_text(program.text())
         # The writer finishes its file when it goes.

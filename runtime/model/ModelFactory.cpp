@@ -148,7 +148,8 @@ static LoadedModel loadPlannedModel(metal::MetalBackend &backend,
   if (experts)
     std::visit([&](auto &weights) { weights.actualAllocatedBytes -= experts->stats().loanBytes; }, result.target);
   result.draft = loadDFlashDraftWeights(backend, draft, result.descriptor.draft);
-  result.vision = loadVisionWeights(backend, images, vision.get(), experts != nullptr);
+  // Beside layers on the Neural Engine the tower holds memory only while it encodes (Runtime::Impl::releaseVision).
+  result.vision = loadVisionWeights(backend, images, vision.get(), experts || result.neuralLayers());
 
   std::vector<WeightFileRecord> records(result.targetFiles().begin(),
                                         result.targetFiles().end());

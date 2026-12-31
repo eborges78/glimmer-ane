@@ -155,10 +155,12 @@ inline void guardHostMemory(metal::MetalBackend &backend) {
   return model::loadModel(backend, root, descriptor, options);
 }
 
-// Loads the vision tower that a load with streamed experts left out, into the memory their store held for it.
+// Loads the vision tower that a load with streamed experts, into the memory their store held for it, or with layers on
+// the Neural Engine left out.
 inline void loadVision(const model::LoadedModel &model,
                        const metal::AllocationAdmission &admit = metal::admittedWithin) {
-  if (model.images->deferredBytes() && !(model.expertStore()->returnLoan(admit) && model.images->loadDeferred(admit)))
+  if (model.images->deferredBytes() &&
+      !((!model.expertStore() || model.expertStore()->returnLoan(admit)) && model.images->loadDeferred(admit)))
     throw std::runtime_error("the vision tower did not load");
 }
 

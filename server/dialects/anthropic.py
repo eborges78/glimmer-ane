@@ -569,16 +569,30 @@ def stream(exchange, job, *, omitted):
             },
         )
 
+    hidden = None  # index of the open reasoning block whose text is omitted
+
     def keepalive():
         exchange.start_event_stream()
         send("ping", {})
+        # Claude Code does not count pings as progress: it drops a response whose hidden
+        # reasoning lasts 5 to 10 minutes and starts it over.
+        if hidden is not None:
+            send(
+                "content_block_delta",
+                {
+                    "index": hidden,
+                    "delta": {"type": "thinking_delta", "thinking": ""},
+                },
+            )
 
     def open_block(index, block):
+        nonlocal hidden
         send(
             "content_block_start",
             {"index": index, "content_block": content_block(block, omitted)},
         )
         if block.kind == "reasoning" and omitted:
+            hidden = index
             send(
                 "content_block_delta",
                 {
@@ -599,6 +613,8 @@ def stream(exchange, job, *, omitted):
         send("content_block_delta", {"index": index, "delta": delta})
 
     def close_block(index, block):
+        nonlocal hidden
+        hidden = None
         if block.kind == "reasoning" and omitted:
             signature = app.thinking_codec.encode(block.text)
             send(

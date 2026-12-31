@@ -172,6 +172,8 @@ class Job:
     cancelled: threading.Event = field(default_factory=threading.Event)
     # The failure the server cancelled the job for.
     ended_by: APIError | None = None
+    # Receives the request's last log record; None where no usage is kept.
+    keep_usage: object | None = None
     tool_policy: ToolPolicy | None = None
     response_validator: object | None = None
     response_format: dict | None = None
@@ -514,6 +516,11 @@ class NativeBackend:
         self.follower: Callable[[bool], None] | None = None
         self.told_recovering = False
         self.telling = threading.Lock()
+        # What replace_engine() does between the two engines, until it is done; it
+        # returns its undoing, kept until the new engine serves.
+        self.replacement: Callable[[], Callable[[], None]] | None = None
+        self.undo_replacement: Callable[[], None] | None = None
+        self.replacement_failure = None
         # Why the engine cannot serve; None while it does.
         self.engine_error = None
         # The requests with strict thinking, and those of any kind that the output limit ended inside their thinking.
@@ -529,6 +536,9 @@ class NativeBackend:
 
     def _engine_failed(self, error, served_seconds, started, exit_status):
         """Called by the runtime when an engine that had become ready fails."""
+        if isinstance(error, engine_runtime.EngineReplaced):
+            self._engine_replaced()
+            return
         self._failed(
             "Engine failed",
             supervision.EngineFailure(
@@ -540,6 +550,58 @@ class NativeBackend:
             ),
         )
 
+    def _engine_replaced(self):
+        """Relaunch at once, without counting or reporting a failure."""
+        with self.lock:
+            if self.closing or self.stop_reason is not None:
+                return
+            if self.status_snapshot is not None:
+                self.status_snapshot["ready"] = False
+            replacement, self.replacement = self.replacement, None
+            self.undo_replacement = replacement()
+            self.restart_due = time.monotonic()
+            self._ensure_recovery_locked()
+        self._tell()
+
+    def replace_engine(self, replacement):
+        """Stop the idle engine, call `replacement` and return once a new engine serves.
+        If it cannot start, undo `replacement`, bring the engine before back and raise.
+        The caller lets no request in meanwhile; those that it cancelled may still be ending."""
+        deadline = time.monotonic() + supervision.START_TIMEOUT_SECONDS
+        with self.lock:
+            while self.active and (remaining := deadline - time.monotonic()) > 0:
+                self.drained.wait(remaining)
+            if refusal := self.refusal():
+                raise refusal
+            self.replacement = replacement
+            self.replacement_failure = None
+            restarts = self.runtime.restart_count
+        self.runtime.stop_engine()
+        with self.lock:
+            # Still there if the engine failed on its own first: the version stays.
+            unused, self.replacement = self.replacement, None
+        while unused is None and time.monotonic() < deadline:
+            with self.lock:
+                if self.closing or self.draining or self.stop_reason is not None:
+                    raise self._closed_error_locked()
+                if (
+                    self.restart_due is None
+                    and self.runtime.restart_count > restarts
+                    and self.runtime.ready
+                ):
+                    if self.replacement_failure is None:
+                        return
+                    # 400: clients would retry a 5xx, each time replacing the engine.
+                    raise APIError(
+                        400,
+                        "this version of the model could not start, and the one "
+                        f"before is back: {self.replacement_failure}",
+                        "model_unavailable",
+                    )
+            time.sleep(0.02)
+        with self.lock:
+            raise self._recovery_error_locked(admitted=False)
+
     def _failed(self, event, failure):
         # Every refusal shows the client this reason until a status succeeds.
         with self.lock:
@@ -549,7 +611,13 @@ class NativeBackend:
             if self.status_snapshot is not None:
                 self.status_snapshot["ready"] = False
             stranded = []
-            if self._served_only_reruns_locked():
+            if self.undo_replacement is not None:
+                # The engine before served: neither back off nor stop for this one.
+                self.undo_replacement()
+                self.undo_replacement = None
+                self.replacement_failure = failure.message
+                self.restart_due = time.monotonic()
+            elif self._served_only_reruns_locked():
                 # Re-runs happen once each, so this cannot loop: relaunch at once, without counting the failure.
                 self.restart_due = time.monotonic()
             else:
@@ -794,6 +862,7 @@ class NativeBackend:
             claim = self.restart_due == due and serving
             if self.restart_due == due:
                 self.restart_due = None
+                self.undo_replacement = None
             reruns, unfit = self._claim_parked_locked() if claim else ([], [])
             self.refresh_due = True
         # Before the re-runs are written, as a write may wait on the engine.
@@ -1087,6 +1156,7 @@ class NativeBackend:
             engine_runtime.EngineUnhealthy,
             engine_runtime.ProtocolFatal,
             engine_runtime.RuntimeClosed,
+            engine_runtime.EngineReplaced,
         ) as error:
             raise self.refusal() or self._api_error(error) from None
         if event is None:
@@ -1528,6 +1598,11 @@ class NativeBackend:
                 record["engine_reason"] = error.message
             error.logged = True
         self._log(record)
+        if job.keep_usage is not None:
+            try:
+                job.keep_usage(record)
+            except Exception as failure:
+                print_status(f"Usage log · {failure}", error=True)
 
     def _log(self, record):
         try:

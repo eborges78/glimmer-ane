@@ -74,6 +74,11 @@ OPTIONS = {
         ("", "has space", "a?b", "a#b", "a%b", "a\\b", "/a", "a//b", "a/../b"),
         repeatable=True,
     ),
+    "--variant": values(
+        "--variant",
+        {"short=/models/short": [("short", "/models/short")]},
+        ("short", "short=", "=/models/short", "a b=/models/short"),
+    ),
     "--sampling-default": values(
         "--sampling-default",
         {"temperature=0.6": ("temperature", 0.6), "top_k=40": ("top_k", 40)},
@@ -353,6 +358,10 @@ OPTIONS = {
     ),
     "--allow-idle-sleep": ([(["--allow-idle-sleep"], True)], []),
     "--no-webui": ([(["--no-webui"], True)], []),
+    "--local-port": values("--local-port", {"80": 80}, ("", "0", "65536", "http")),
+    "--usage-log": values(
+        "--usage-log", {"/tmp/usage.jsonl": Path("/tmp/usage.jsonl")}, ("", " ")
+    ),
     # The flag alone is on, as 1 and true are.
     "--strict-thinking": (
         [
@@ -557,6 +566,7 @@ class ServeOptionsTests(unittest.TestCase):
             ),
             # A repeatable option keeps every value, in order.
             "--served-model-name=stable",
+            "--variant=short=/models/short",
             "--sampling-default=presence_penalty=1.5",
             "--allowed-host=proxy.local",
             "--allowed-origin=tauri://localhost",

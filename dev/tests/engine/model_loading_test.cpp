@@ -350,6 +350,14 @@ void testReservedImages(MetalBackend &backend, const std::filesystem::path &root
     require(images.loadDeferred(splash::test::admitAll) && !images.deferredBytes() && deferred.contents() &&
                 std::memcmp(deferred.contents(), expected.data(), sizeof(expected)) == 0,
             "a deferred image was not written");
+    const uint64_t held = backend.memoryStats().allocatedBytes;
+    images.releaseDeferred();
+    images.releaseDeferred();
+    require(waits() && payload.contents() && backend.memoryStats().allocatedBytes + fileBytes <= held,
+            "a deferred image given back kept its memory, or took another's");
+    require(images.loadDeferred(splash::test::admitAll) && deferred.contents() &&
+                std::memcmp(deferred.contents(), expected.data(), sizeof(expected)) == 0,
+            "a deferred image given back was not written again");
     images.release();
     require(backend.memoryStats().allocatedBytes == baseline, "a released deferred image kept its memory");
     splash::test::restoreWeights(images);
