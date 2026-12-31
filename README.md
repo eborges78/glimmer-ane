@@ -5,8 +5,8 @@
 Every weight matrix of the model's 52 layers runs on the Neural Engine (ANE), for prompts and
 for replies. The GPU keeps the attention over the context, the output head and a small draft
 model. At 3 bits a weight, it writes a reply as fast as the 4-bit model does on the GPU, for
-about a quarter less energy, with the fan near its lowest speed. Past some 50,000 tokens of
-context, [that saving is gone](#with-a-long-context).
+about a quarter less energy, with the fan near its lowest speed. Around 50,000 tokens of
+context, [the two use about the same](#with-a-long-context).
 
 This is a modified copy of [Splash](https://github.com/incoai/splash) 1.9.3, incoai's
 inference engine for Apple silicon. It is not affiliated with incoai.
@@ -45,13 +45,13 @@ faster on short conversations. With four requests at a time, the 4-bit model on 
 To produce text, the chip reads every weight of the model again and again. On an M6 the
 memory sets the pace, not the arithmetic: in a test that does nothing else, the Neural Engine
 reads weights at 119 to 124 GB/s in 3 bits and 128 to 130 in 8 bits. Fewer bits mean less to
-read.
+read. It also leaves room for the tools the agent runs.
 
 | | 8-bit | 4-bit | 3-bit, GPU | **3-bit, Neural Engine** |
 | --- | --- | --- | --- | --- |
 | Source | [Q8_0](https://huggingface.co/ggml-org/Muse-Glimmer-1.5-30B-GGUF) | [Meta's INT4](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF) | [ISTA's IQ3_XXS](https://huggingface.co/ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF) | [this project](https://huggingface.co/eborges78/glimmer-ane) |
 | Size | 29.6 GB | 15.7 GB | 12.6 GB | 9.6 GB of layers, and the 0.7 GB output head of ISTA's file |
-| Fits a 32 GB Mac | No room left for macOS and your tools | Yes | Yes | Yes |
+| Fits a 32 GB Mac | No room left for macOS and your tools | Yes, but not in the 16 GiB we leave the engine: it asks for 17.4 GB at least, for a 128K context | Yes | Yes, in 13 to 14.3 GB |
 | Right answers of 380 | not run | 334 (87.9%) | 339 to 341 | 331 to 335 |
 | Right answers of 1,130 | not run | not run | 1,006 (89.0%) | 994 (88.0%) |
 | Short prompts | not run | 41 tokens/s | 43 tokens/s | 42 tokens/s |
@@ -81,16 +81,23 @@ the idle Mac's.
 | Reading 12,600 | 599 tokens/s, 0.070 J | 750 tokens/s, 0.065 J | 643 tokens/s, 0.044 J |
 | Reading 51,000 | 516 tokens/s, 0.081 J | 446 tokens/s, 0.094 J | 603 tokens/s, 0.051 J |
 | Writing after 13,700 tokens | 34 tokens/s, 0.95 J each | 38 tokens/s, 1.17 J | 42 tokens/s, 0.71 J |
-| Writing after 50,000 | 30 tokens/s, 0.85 J | 37 tokens/s, 1.29 J | 32 tokens/s, 0.90 J |
-| Fan while writing | 2,570 and 3,420 rpm | 3,790 and 5,940 rpm | 2,700 and 3,480 rpm |
+| Writing after 50,000 | 30 tokens/s, 0.87 J | 36 tokens/s, 1.33 J | 34 tokens/s, 0.83 J |
 
-Against the 3-bit model on the GPU, the Neural Engine saves 30 to 40% of the energy of writing at
-both lengths. Against the 4-bit model it saves 26% after 13,700 tokens and nothing after 50,000,
-where it still reads for 37% less. An earlier version wrote 23 tokens/s after 251,000 tokens.
+Against the 3-bit model on the GPU, the Neural Engine saves nearly 40% of the energy of writing at
+both lengths. Against the 4-bit model it saves 26% after 13,700 tokens, and still reads for 37%
+less after 50,000, but writing there takes about the same: one series of replies put the Neural
+Engine 6% above, another 17% below.
+
+The 4-bit model does less work there, for the same time. Its cycle lasts as long as reading its
+weights, while the GPU's power follows the tokens it checks: 25 a cycle on the medium prompts, for
+18 W, and 15 after 50,000 tokens, for 11 W. The engine picks that number from how sure the draft
+is.
+
+An earlier version of the Neural Engine's wrote 23 tokens/s after 251,000 tokens.
 
 <sub>Reading: one prompt of each length, none of it in the cache. Writing: six replies of 400
-tokens at each length. They vary by up to 80% from one question to the next, so take differences
-of a few percent as none.</sub>
+tokens after 13,700; after 50,000, six of 400, then three of 300, twice. They vary by up to 80% from
+one question to the next, so take differences of a few percent as none.</sub>
 
 ## Quick start
 
