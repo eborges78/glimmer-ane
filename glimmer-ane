@@ -1,0 +1,8 @@
+#!/bin/sh
+# ./glimmer-ane [--images] [--models DIRECTORY] [server options]: downloads the model on the first run, then serves it.
+set -eu
+ROOT=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd -P)
+cd "$ROOT"
+make --no-print-directory install-environment
+make --no-print-directory -j4 VERIFY_ROWS=32
+exec "$ROOT/.venv/bin/python" -u -m install.glimmer_ane "$@"
