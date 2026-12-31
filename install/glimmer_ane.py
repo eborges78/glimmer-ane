@@ -61,7 +61,7 @@ def main() -> None:
         help="where the files go, 23 GB",
     )
     parser.add_argument(
-        "--images", action="store_true", help="read images too: 2 GB more to download"
+        "--images", action="store_true", help="read images too: 1.7 GB more to download"
     )
     parser.add_argument(
         "--prepare-only",
