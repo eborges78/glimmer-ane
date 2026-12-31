@@ -49,7 +49,7 @@ public:
   // The constant at `offset` of the program's one blob: the compiler takes no more than 15 files a function.
   Value constant(uint64_t offset, Sizes sizes) {
     return emit(sizes, "const()[name = string(\"" + next() + "\"), val = " + type(sizes) +
-                           "(BLOBFILE(path = string(\"@model_path/weights.bin\"), offset = uint64(" +
+                           "(BLOBFILE(path = string(\"@model_path/weights/weight.bin\"), offset = uint64(" +
                            std::to_string(offset) + ")))]");
   }
   // The larger of x's and y's sizes: one of them may repeat.
@@ -175,7 +175,8 @@ public:
       for (const uint32_t rows : {16u, 32u}) mil += step(first, end, rows);
       mil += "}\n";
       std::ofstream(directory / "model.mil") << mil;
-      std::ofstream(directory / "weights.bin", std::ios::binary) << blob_;
+      std::filesystem::create_directories(directory / "weights");
+      std::ofstream(directory / "weights" / "weight.bin", std::ios::binary) << blob_;
       // The service keeps a compilation under the digest.
       manifest += "program p" + text(first) + " " + text(first) + " " + text(end - first) + " " +
                   std::to_string(blob_.size()) + " splash-test-" +

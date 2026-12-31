@@ -89,6 +89,9 @@ void requireQwenLayout(const NemoChonkLayout &layout) {
 }
 
 NemoChonkWeights loadTargetWeights(metal::MetalBackend &backend, NemoChonkLayout layout, const QwenTargetFiles &files) {
+  // Its decode kernel (kernels/decode/delta_product.metal) reads 16 rows of a lane.
+  if constexpr (SPLASH_TARGET_VERIFY_ROWS > 16)
+    throw WeightStoreError("Mistral 5 Nano needs a build of 16 verify rows; build without VERIFY_ROWS");
   return loadQwenTarget<NemoChonkWeights>(
       backend, layout, files, [&](auto &loader, const BlockTargetFormat &format, const MoeExperts &experts) {
         NemoChonkWeights result;

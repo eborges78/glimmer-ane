@@ -3242,6 +3242,7 @@ void Runtime::suspend(uint64_t requestId) {
   entry.promptComplete = false;
   entry.resident = false;
   impl_->releaseLeftStaging();
+  impl_->releaseVision();
 }
 
 StateAdmission Runtime::resume(const ModelRequest &request) {
@@ -3640,9 +3641,10 @@ Runtime::prefillAsync(const BatchPlan &plan,
         }
       }
     }
-    // Images read only by lanes that failed are encoded again by their next use.
+    // Images read only by lanes that failed are encoded again by their next use, unless the tower's memory went back:
+    // only a request's start reads the tower again.
     for (uint32_t lane = 0; lane < items.size(); ++lane) {
-      if (finite[lane])
+      if (finite[lane] || !impl->vision)
         continue;
       for (Impl::ImageState &image : entries[lane]->images)
         if (image.rows && image.rows->pixels)
