@@ -588,20 +588,28 @@ class Window:
                 self.pasts[at], (0, index * KV_HEADS, 0, 0), (1, KV_HEADS, HEAD, WINDOW)
             )
             attended.append(f.join((1, KV_HEADS, HEAD, keys), 3, [before, own]))
-        scores = f.value(
-            (1, KV_HEADS, fused, keys),
-            f"matmul(transpose_x = bool(true), transpose_y = bool(false), x = {q}, y = {attended[0]})",
-        )
-        by_row = (KV_HEADS, group, self.rows, keys)
-        scores = f.binary("add", by_row, f.reshape(scores, by_row), self.mask)
-        weights = f.reshape(
-            f.value(by_row, f"softmax(axis = int32(3), x = {scores})"),
-            (1, KV_HEADS, fused, keys),
-        )
-        heads = f.value(
-            queries,
-            f"matmul(transpose_x = bool(false), transpose_y = bool(true), x = {attended[1]}, y = {weights})",
-        )
+        # Past 16 rows the scores of all the heads together leave the engine's memory: they take turns.
+        parts = 2 if self.rows > 16 else 1
+        width, by_row = fused // parts, (KV_HEADS, group // parts, self.rows, keys)
+        heads = []
+        for part in range(parts):
+            asked = f.cut(q, (0, 0, 0, part * width), (1, KV_HEADS, HEAD, width)) if parts > 1 else q
+            scores = f.value(
+                (1, KV_HEADS, width, keys),
+                f"matmul(transpose_x = bool(true), transpose_y = bool(false), x = {asked}, y = {attended[0]})",
+            )
+            scores = f.binary("add", by_row, f.reshape(scores, by_row), self.mask)
+            weights = f.reshape(
+                f.value(by_row, f"softmax(axis = int32(3), x = {scores})"),
+                (1, KV_HEADS, width, keys),
+            )
+            heads.append(
+                f.value(
+                    (1, KV_HEADS, HEAD, width),
+                    f"matmul(transpose_x = bool(false), transpose_y = bool(true), x = {attended[1]}, y = {weights})",
+                )
+            )
+        heads = f.join(queries, 3, heads) if parts > 1 else heads[0]
         whole = (1, KV_HEADS * HEAD * group, 1, self.rows)
         half = f.binary("mul", single, largest, number(0.5))
         gate = f.twice_sigmoid(f.binary("mul", whole, projected["ag"], half), whole)

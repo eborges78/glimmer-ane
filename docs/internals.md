@@ -1089,6 +1089,13 @@ Neural Engine multiplies twice as fast as fp16: a slice of 64 prompt rows takes
   without a window, runs the three or four sliding layers after it, attention
   included, and ends with the projections of the next such layer.
 
+Alone, the Neural Engine of a 12-core M6 reads weights of this form at 119 to
+124 GB/s and plain 8-bit ones at 128, however many rows it multiplies: a step's
+time is that of its weights, and the rest is mostly the window attention. At 32
+rows the scores of its 32 heads together cost 1.1 ms a program, 0.8 when the
+heads take turns by halves, with the same results to the bit; at 16 rows,
+0.2 to 0.35 whole and more in halves.
+
 ### A command
 
 The residual stream stays on the Neural Engine, in two surfaces the layers
