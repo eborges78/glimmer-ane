@@ -7,6 +7,9 @@ glimmer-ane runs Muse Glimmer 1.5 30B, at 3 bits a weight, on the Neural Engine 
 weight matrix of the model's 52 layers runs there, for prompts and for replies. The GPU keeps the
 attention over the context, the output head and a small draft model.
 
+**Weights:** [eborges78/glimmer-ane](https://huggingface.co/eborges78/glimmer-ane) on Hugging Face.
+The [quick start](#quick-start) downloads them.
+
 This is a modified copy of [Splash](https://github.com/incoai/splash) 1.9.3, incoai's
 inference engine for Apple silicon. It is not affiliated with incoai.
 [What changed](#what-changed-from-splash) is listed below.
@@ -243,6 +246,8 @@ Its accuracy is as good or slightly better: the difference is within the noise.
 
 - [Splash](https://github.com/incoai/splash), by incoai: the engine, its kernels and its server.
 - [Muse Glimmer 1.5 30B](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B), by Meta.
+- [The Neural Engine programs](https://huggingface.co/eborges78/glimmer-ane), made for this project
+  from Muse Glimmer.
 - [GSQ-RCO GGUF](https://huggingface.co/ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF), by
   ISTA-DASLab: the output head, the norms and the token table.
 - [The draft model](https://huggingface.co/zcomputerwiz/dflash-Muse-Glimmer-1.5-30B-Q2_K-tuned),
