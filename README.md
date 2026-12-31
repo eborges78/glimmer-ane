@@ -1,12 +1,11 @@
 # glimmer-ane
 
-**Muse Glimmer 1.5 30B on the Neural Engine of a Mac: a quiet local coding agent.**
+**A 30B coding agent that runs quietly on a 32 GB Mac: its fan at 3,000 rpm instead of 6,600,
+about a third less energy than the 3-bit GGUF on the GPU, and 13 to 14 GB of memory.**
 
-Every weight matrix of the model's 52 layers runs on the Neural Engine (ANE), for prompts and
-for replies. The GPU keeps the attention over the context, the output head and a small draft
-model. At 3 bits a weight, it writes a reply as fast as the 4-bit model does on the GPU, for
-about a quarter less energy, with the fan near its lowest speed. Around 50,000 tokens of
-context, [the two use about the same](#with-a-long-context).
+glimmer-ane runs Muse Glimmer 1.5 30B, at 3 bits a weight, on the Neural Engine (ANE). Every
+weight matrix of the model's 52 layers runs there, for prompts and for replies. The GPU keeps the
+attention over the context, the output head and a small draft model.
 
 This is a modified copy of [Splash](https://github.com/incoai/splash) 1.9.3, incoai's
 inference engine for Apple silicon. It is not affiliated with incoai.
@@ -28,14 +27,17 @@ The speed of one reply matters less than what the Mac is like to work on meanwhi
 - **Quiet.** Ten minutes of coding prompts without a break: the fan stays around 3,000 rpm,
   its lowest speed being 2,500, against 6,600 with the 3-bit GGUF on the GPU. The GPU was 9%
   faster there, 61 tokens/s against 56.
-- **Less energy.** The engine adds 27 W to an idle Mac, against 35 to 36 W for the 4-bit model
-  on the GPU and 44 to 46 W for the 3-bit one. That is 23 to 25% less energy a token than the
-  4-bit model, and 31 to 36% less than the 3-bit model on the GPU. A battery also feeds the
-  screen and the rest: for the whole Mac, the saving is 19 to 22%, and 25 to 31%.
-  These are short conversations; [longer ones](#with-a-long-context) differ.
+- **Less energy.** The engine adds 27 W to an idle Mac, against 44 to 46 W for the 3-bit GGUF on
+  the GPU and 35 to 36 W for the 4-bit one. That is 31 to 36% less energy a token than the first,
+  and 23 to 25% less than the second. A battery also feeds the screen and the rest: for the whole
+  Mac, the saving is 25 to 31%, and 19 to 22%. [With a long context](#with-a-long-context), the
+  saving holds against the 3-bit GGUF, and is gone against the 4-bit one around 50,000 tokens.
+- **Memory left for your tools.** The engine takes 13 to 14.3 GB. The 4-bit GGUF on the GPU asks
+  for 17.4 GB at least, for a 128K context.
 - **A GPU left mostly free.** It draws 4 W while the model replies, instead of 16 to 23 W.
 
-**When the GPU is the better choice.** If you only want speed, use
+**When the GPU is the better choice.** Speed is not the point here: the Neural Engine writes as
+fast as the 4-bit GGUF on the GPU, and often slower than the 3-bit one. If you only want speed, use
 [Splash](https://github.com/incoai/splash) on the GPU. With the 3-bit model it writes 6 to 25%
 faster on short conversations. With four requests at a time, the 4-bit model on the GPU writes
 138 tokens/s in all, and the Neural Engine 109 to 117.
