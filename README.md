@@ -189,13 +189,29 @@ weights, the programs and how they share the work with the GPU.
   the model loaded and the screen on (5.6 W). **Energy a token** includes reading the prompt.
 - **Accuracy:** questions of GSM8K, CMMLU, HumanEval and IFEval, greedy, reasoning at `low`. The
   ranges are repeated runs, whose prompts differ by the date they give. The prompts, the 380
-  questions and the grader come from another public project; we did not choose them.
+  questions and the grader are those of
+  [glimmer1.5-30b-ane](#another-way-to-run-it-on-the-neural-engine): we did not choose them.
 - **Ten minutes without a break:** an earlier version, based on Splash 1.9.2.
 - **Unmodified Splash 1.9.3** with the 3-bit GGUF and Meta's draft model gave 44 to 45 tokens/s
   on the short prompts and 48 on the medium ones: the GPU column is within 3% of it.
 
 Speed depends on the text, as the draft guesses code better than prose: requests that end in a
 tool call decoded at 85 to 107 tokens/s, open questions at about 42.
+
+### Another way to run it on the Neural Engine
+
+[glimmer1.5-30b-ane](https://github.com/luokelabs/glimmer1.5-30b-ane), by Luoke Labs, came first. It
+runs the same model whole on the Neural Engine, at 4 bits, through Core AI. We ran its version of
+December 24, 2026 on this Mac, on its own prompts and questions:
+
+| | Luoke Labs, 4-bit | glimmer-ane, 3-bit |
+| --- | --- | --- |
+| Short prompts | 29 tokens/s | 42 tokens/s |
+| Medium prompts | 29 tokens/s | 38 tokens/s |
+| Right answers of 380 | 336 (they publish 339) | 331 to 335 |
+| Longest context | 32K | 128K by default, 400K at most |
+
+Its accuracy is as good or slightly better: the difference is within the noise.
 
 ## Limits
 
