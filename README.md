@@ -10,6 +10,8 @@ attention over the context, the output head and a small draft model.
 **Weights:** [eborges78/glimmer-ane](https://huggingface.co/eborges78/glimmer-ane) on Hugging Face.
 The [quick start](#quick-start) downloads them.
 
+How it was built: [A 30-billion-parameter AI on a Mac, with the fan near its minimum](https://www.eborges.fr/30b-model-quiet-mac/)
+
 This is a modified copy of [Splash](https://github.com/incoai/splash) 1.9.3, incoai's
 inference engine for Apple silicon. It is not affiliated with incoai.
 [What changed](#what-changed-from-splash) is listed below.
