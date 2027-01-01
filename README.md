@@ -223,8 +223,8 @@ Its accuracy is as good or slightly better: the difference is within the noise.
 - The Neural Engine is driven through a private macOS framework, as Splash already does. An
   update of macOS may break it.
 - Only Muse Glimmer 1.5 30B runs on the Neural Engine here.
-- The code that fits the weights is not published. `dev/tools/neural_layers.py` turns fitted
-  weights into programs.
+- The weights are fitted by a separate tool, [ane-3bit-calibration](https://github.com/eborges78/ane-3bit-calibration).
+  `dev/tools/neural_layers.py` turns them into programs.
 - One Mac, one chip. Results from others are welcome in the issues.
 
 ## What changed from Splash
